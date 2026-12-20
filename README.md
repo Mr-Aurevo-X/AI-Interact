@@ -13,6 +13,10 @@ AI-Interact is the **final version** of [ai-brain-visualizer](https://github.com
 and [Memory Core](https://github.com/Mr-Aurevo-X/Memory-Core): everything both of them did, in one app,
 finished and pushed further.
 
+> **Windows** is the supported platform. **Linux and macOS**: no build is provided, but
+> [AI-SETUP.md](AI-SETUP.md#linux-and-macos-unofficial-port-it-with-your-assistant) has one prompt each that
+> tells your AI assistant exactly what to adapt and how to build it. See [Linux and macOS](#linux-and-macos).
+>
 > **Source only.** There is no ready-made `.exe`, installer or release to download. You build it yourself
 > (about 10 minutes the first time), and you are free to change it for your own needs. There is no update
 > check either: your copy stays exactly as you built it. If you prefer to let an AI assistant do the setup,
@@ -41,9 +45,10 @@ finished and pushed further.
 17. [Troubleshooting](#troubleshooting)
 18. [Uninstall](#uninstall)
 19. [Set it up with an AI assistant](#set-it-up-with-an-ai-assistant)
-20. [Development](#development)
-21. [Support the project](#support-the-project)
-22. [License](#license)
+20. [Linux and macOS](#linux-and-macos)
+21. [Development](#development)
+22. [Support the project](#support-the-project)
+23. [License](#license)
 
 ---
 
@@ -97,7 +102,7 @@ Your memories, your `CLAUDE.md` files and your code are **never modified**.
 
 ## Requirements
 
-- **Windows 10 or 11, 64-bit.** There is no Linux or macOS build.
+- **Windows 10 or 11, 64-bit.** For Linux and macOS, see [Linux and macOS](#linux-and-macos).
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)**, whose memory and sessions
   AI-Interact shows.
 - **Microsoft Edge WebView2 Runtime** (already there on Windows 11 and on up-to-date Windows 10).
@@ -458,6 +463,30 @@ Details and hardening: [SECURITY.md](SECURITY.md).
 [AI-SETUP.md](AI-SETUP.md) has one copy-paste prompt per step (build, run as an app, run in the browser,
 hooks, code folders, faces, tools, reading a report, uninstall). Each prompt says exactly what to do and what
 the assistant must not touch.
+
+---
+
+## Linux and macOS
+
+AI-Interact is built and tested on Windows. It is a Tauri v2 app, and Tauri runs on Linux and macOS too:
+most of the code already has non-Windows branches, and what is left is a short, known list. Rather than ship
+an untested build, the repository gives you **one prompt per system** in
+[AI-SETUP.md](AI-SETUP.md#linux-and-macos-unofficial-port-it-with-your-assistant) (prompt 10 for Linux,
+11 for macOS) that tells your AI assistant what to install, what to change and how to build:
+
+| Point | Windows today | Linux | macOS |
+|---|---|---|---|
+| Data folder | `%LOCALAPPDATA%\AI-Interact` | `~/.local/share/ai-interact` | `~/Library/Application Support/AI-Interact` |
+| Package | NSIS installer | `.deb` / AppImage, or the bare binary | `.app` / `.dmg` |
+| Stopping a tool run | ends the whole process tree | process group | process group |
+| Open a finding in VS Code | `code.cmd` | `code` | `code` |
+| "Paths that no longer exist" check | local drives only | absolute paths, network mounts skipped | absolute paths, network shares skipped |
+| Transparent corner window | yes | needs a compositor | needs `macOSPrivateApi` |
+| Tray icon | yes | AppIndicator (GNOME: extension) | menu bar |
+| Global shortcuts | yes | X11; Wayland may block them | may need Accessibility access |
+
+The hook relay, the hooks install, browser mode, the tools and the whole interface are the same everywhere.
+If your port works, an issue or a pull request with what you changed is welcome.
 
 ---
 
