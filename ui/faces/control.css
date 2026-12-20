@@ -1,0 +1,36 @@
+/* Faces as a control post: waiting emphasis, badges, detail card. */
+.corner-cell, .fb-tile { position: relative; }
+.corner-cell { cursor: pointer; }
+.fb-tile.is-wait, .corner-cell.is-wait { animation: ctl-pulse 1.8s ease-in-out infinite; border-radius: 10px; }
+.corner-cell.is-wait .corner-name, .fb-tile.is-wait .fb-name { color: var(--orange); }
+@keyframes ctl-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 159, 67, .0), inset 0 0 0 1px rgba(255, 159, 67, .55); } 50% { box-shadow: 0 0 14px 2px rgba(255, 159, 67, .65), inset 0 0 0 1px rgba(255, 159, 67, .9); } }
+.ctl-badges { position: absolute; top: 2px; right: 2px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; pointer-events: none; }
+.ctl-badges > span { font: 700 .66rem var(--mono); padding: 1px 6px; border-radius: 9px; background: rgba(8, 10, 16, .85); border: 1px solid currentColor; }
+.ctl-badges > [hidden] { display: none; }
+.ctl-wait { color: var(--orange); }
+.ctl-ctx.is-warn { color: #ffd166; }
+.ctl-ctx.is-crit { color: #ff5c7a; }
+.ctl-issues { color: #ff5d5d; }
+.ctl-card { position: fixed; z-index: 30; left: 8px; right: 8px; bottom: 8px; max-height: calc(100% - 16px); overflow: auto; padding: 10px 12px; border-radius: 10px;
+  background: rgba(10, 13, 20, .96); border: 1px solid rgba(0, 229, 255, .45); box-shadow: 0 6px 28px rgba(0, 0, 0, .6); font: .78rem var(--mono); color: var(--text); }
+.ctl-card[hidden] { display: none; }
+.ctl-head { display: flex; align-items: center; gap: 8px; }
+.ctl-title { flex: 1; min-width: 0; font-weight: 700; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctl-x { background: none; border: 0; color: var(--muted); font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.ctl-x:hover, .ctl-x:focus-visible { color: var(--text); }
+.ctl-state { margin: 2px 0 6px; color: var(--muted); text-transform: lowercase; }
+.ctl-state.is-wait { color: var(--orange); font-weight: 700; }
+.ctl-state.is-error { color: #ff5c7a; }
+.ctl-warn { margin: 0 0 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid currentColor; }
+.ctl-warn.is-warn { color: #ffd166; }
+.ctl-warn.is-crit { color: #ff5c7a; }
+.ctl-row { display: flex; gap: 8px; padding: 1px 0; }
+.ctl-k { flex: 0 0 76px; color: var(--muted); }
+.ctl-v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctl-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.ctl-msg { min-height: 1.1em; margin-top: 4px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .fb-tile.is-wait, .corner-cell.is-wait { animation: none; box-shadow: inset 0 0 0 1px rgba(255, 159, 67, .9); } }
+.ctl-card .mc-btn { font: 600 .74rem var(--mono); color: var(--text); background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .14); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+.ctl-card .mc-btn:hover:not(:disabled), .ctl-card .mc-btn:focus-visible { background: rgba(255, 255, 255, .1); }
+.ctl-card .mc-btn:disabled { opacity: .5; cursor: default; }
+@media (min-width: 700px) { .ctl-card { left: auto; width: 380px; } }

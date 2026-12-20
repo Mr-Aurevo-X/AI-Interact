@@ -1,0 +1,27 @@
+/* Neural Core engine: label layer laid over the canvas (created by engine.js). */
+.mc-labels { position:absolute; pointer-events:none; overflow:hidden; }
+.mc-lbl { position:absolute; transform:translate(-50%,-140%); white-space:nowrap; font-size:11px; letter-spacing:.04em;
+  padding:1px 6px; border:1px solid currentColor; background:rgba(3,8,14,.7); color:#dff7ff; border-radius:2px;
+  font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace; text-shadow:0 0 6px currentColor; transition:opacity .4s; }
+.mc-lbl.mc-static { font-size:10px; opacity:.7; border-color:transparent; background:none; }
+.mc-lbl.mc-group { font-size:10px; letter-spacing:.22em; text-transform:uppercase; color:#7fb5d8; border-color:transparent; background:none; opacity:.8; }
+.mc-lbl.mc-hl { font-size:12px; box-shadow:0 0 12px currentColor; }
+.mc-lbl.mc-hover { font-size:11px; opacity:.95; background:rgba(3,8,14,.82); }
+/* Circuit style (circuit-cosmos.js): constellation names, the context ring readout */
+.mc-lbl.mc-const { transform:translate(-50%,-100%); border-color:transparent; background:none; padding:0; text-align:center;
+  letter-spacing:.08em; text-shadow:0 0 8px currentColor, 0 0 2px #000; transition:none; line-height:1.25; }
+.mc-lbl.mc-const b { display:block; font-weight:600; }
+.mc-lbl.mc-const i { display:block; font-style:normal; font-size:.78em; letter-spacing:.14em; color:#8fa6bf; text-shadow:none; }
+.mc-lbl.mc-const.mc-empty { opacity:.55; }
+/* a project whose folder is gone from disk (kept for its memories): dimmed name, no glow */
+.mc-lbl.mc-const.mc-missing b { opacity:.5; text-shadow:none; }
+.mc-lbl.mc-const.mc-missing i { opacity:.7; }
+/* folder-tree group names (Helix branches, Circuit sectors, Swarm groups, Neural brackets): hover shows the path */
+.mc-lbl.mc-branch { transform:translate(0,-50%); font-size:9px; letter-spacing:.2em; text-transform:uppercase; color:#8fb0c4;
+  border-color:transparent; background:none; padding:0 2px; opacity:.55; text-shadow:0 0 6px rgba(80,160,200,.6), 0 0 2px #000;
+  pointer-events:auto; cursor:default; transition:none; }
+.mc-lbl.mc-branch:hover { opacity:1; color:#dff7ff; }
+/* tool scans (overview.js, scan-fx.js): "gitleaks…" under the project, then the result for a few seconds */
+.mc-lbl.mc-scan { transform:translate(-50%,30%); font-size:10px; letter-spacing:.08em; padding:0 5px; border-color:transparent;
+  background:rgba(3,8,14,.6); text-shadow:0 0 6px currentColor, 0 0 2px #000; }
+.mc-lbl.mc-ctx { transform:translate(-50%,0); font-size:10px; letter-spacing:.22em; border-color:transparent; background:rgba(3,8,14,.55); transition:none; }
