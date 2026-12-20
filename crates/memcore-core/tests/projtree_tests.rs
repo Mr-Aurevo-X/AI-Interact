@@ -48,7 +48,11 @@ fn transcript_cwd_reads_the_head_of_the_newest_transcript() {
 #[test]
 fn a_slug_without_transcripts_is_decoded_from_the_folders_on_disk() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path();
+    // Long-name form of the temp folder: a short 8.3 name (`RUNNER~1` on CI runners) is never what
+    // Claude Code records as a cwd, and its `~` cannot be decoded back from a slug.
+    let long = std::fs::canonicalize(tmp.path()).unwrap();
+    let long = std::path::PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+    let base = long.as_path();
     for d in ["Work Space Games/Decomp", "Work Space Games/Script/Amnesia", "Work Space/03_Standalones/Hub-Reseau", "Dev Central/Tree"] {
         std::fs::create_dir_all(base.join(d)).unwrap();
     }

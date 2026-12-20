@@ -2028,7 +2028,11 @@ mod tests {
     #[test]
     fn graph_lists_every_project_folder_as_a_tree() {
         let (tmp, mut core) = core_with(&[]);
-        let work = tmp.path().join("work");
+        // Long-name form of the temp folder: a short 8.3 name (`RUNNER~1` on CI runners) is never what
+        // Claude Code records as a cwd, and its `~` cannot be decoded back from a project slug.
+        let long = std::fs::canonicalize(tmp.path()).unwrap();
+        let long = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\").to_string());
+        let work = long.join("work");
         let x = work.join("Root").join("A").join("X");
         let wt = x.join(".claude").join("worktrees").join("w1");
         let y = work.join("Root").join("A").join("Y");
