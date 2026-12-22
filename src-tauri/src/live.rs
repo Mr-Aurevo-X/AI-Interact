@@ -2675,9 +2675,10 @@ mod tests {
         let body = br#"{"hook_event_name":"InstructionsLoaded","session_id":"s9","file_path":"C:\\x\\CLAUDE.md","load_reason":"session_start"}"#;
         let r = raw_post(port, "POST /hook", body);
         assert!(r.starts_with("HTTP/1.1 204"), "{r}");
-        eventually("journal", || live.lock().journal.events().len() == 1);
+        // Answered first, then journaled, then emitted: wait for the last step.
+        eventually("event", || rec.events.lock().unwrap().len() == 1);
+        assert_eq!(live.lock().journal.events().len(), 1);
         assert_eq!(live.lock().journal.events()[0].kind, MemEventKind::ClaudeMdLoad);
-        assert_eq!(rec.events.lock().unwrap().len(), 1);
         assert!(live.graph().claude_md.iter().any(|p| p.ends_with("CLAUDE.md")));
 
         let r = raw_post(port, "POST /hook", &body[..body.len() / 2]);
