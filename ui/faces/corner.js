@@ -1,21 +1,20 @@
 // Corner window, Faces mode: one face per live session, side by side (4 per row, then wrap).
 // All text goes through textContent.
-import { mountFace, faceFor, normFolder } from './catalog.js';
+import { mountFace, faceFor } from './catalog.js';
 import { paintBadges } from './card.js';
+import { displayNames, paintAgent } from './agent.js';
 
-
-/** Sessions (already sorted) + settings -> what to draw. Same-folder sessions get ` · <id[0..4]>`. */
+/** Sessions (already sorted) + settings -> what to draw. Same-folder sessions get ` · <end of id>`. */
 export function cornerModel(sessions, settings) {
   const list = sessions ?? [];
   if (!list.length) {
     return [{ id: '', face: faceFor('', settings), name: 'No session', state: 'sleep', detail: '', subagents: 0, urgent: false }];
   }
-  const count = new Map();
-  for (const s of list) { const k = normFolder(s.folder); count.set(k, (count.get(k) ?? 0) + 1); }
+  const names = displayNames(list);
   return list.map((s) => ({
     id: s.id,
     face: faceFor(s.folder, settings),
-    name: normFolder(s.folder) && count.get(normFolder(s.folder)) > 1 ? `${s.name} · ${String(s.id).slice(0, 4)}` : s.name,
+    name: names.get(s.id),
     state: s.state,
     detail: s.detail ?? '',
     subagents: s.subagents ?? 0,
@@ -39,7 +38,7 @@ export function renderCorner(box, model, mounted, opts = {}) {
       const host = document.createElement('div');
       const name = document.createElement('div'); name.className = 'corner-name';
       const detail = document.createElement('div'); detail.className = 'corner-detail';
-      cell.append(host, name, detail);
+      cell.append(host, paintAgent(document.createElement('div'), e.id), name, detail);
       const handle = mountFace(host, e.face);
       m = { key: e.face, cell, handle, name, detail, id: e.id };
       mounted.set(e.id, m);

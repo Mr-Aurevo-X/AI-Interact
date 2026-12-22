@@ -144,7 +144,7 @@ fn appended_events_are_on_disk_after_append_returns() {
 }
 
 #[test]
-fn full_and_short_session_ids_count_once() {
+fn historical_short_ids_do_not_merge_with_full_ids() {
     let d = tempfile::tempdir().unwrap();
     let mut j = Journal::open(d.path()).unwrap();
     j.append(&[
@@ -152,7 +152,7 @@ fn full_and_short_session_ids_count_once() {
         ev(MemEventKind::Recall, Some("p.md"), "0123abcd", 2, Some("b")),
     ])
     .unwrap();
-    assert_eq!(j.aggregate()["p.md"].sessions, vec!["0123abcd"]);
+    assert_eq!(j.aggregate()["p.md"].sessions, vec!["0123abcd-1111-2222", "0123abcd"]);
     // The journal keeps what it was given.
     assert_eq!(j.events()[0].session.as_deref(), Some("0123abcd-1111-2222"));
 }

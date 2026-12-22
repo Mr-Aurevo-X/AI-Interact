@@ -65,6 +65,20 @@ Do not edit ~/.claude/settings.json yourself: the app does it with a backup.
 Rules: never write to ~/.claude/settings.json, never delete a backup, never touch hooks of other tools.
 ```
 
+### Codex sessions (optional)
+
+```text
+Connect Codex to AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) on this Windows PC.
+1. Check that %LOCALAPPDATA%\AI-Interact\bin\ai-interact-hook.exe exists. If not, stop: the Claude Code hooks
+   must be installed from the app first (prompt 4).
+2. Read the section "Codex sessions (optional)" of the README and show me the entries it gives.
+3. Ask me: this project only (<project>\.codex\hooks.json) or every project (%USERPROFILE%\.codex\hooks.json)?
+   If the file exists, copy it next to itself with the date in its name, then add the entries without changing
+   the others. Show me the result before writing it.
+4. Tell me to review the new hooks in Codex (/hooks in its command line) and to open a new Codex session.
+Rules: change no other Codex setting, never approve the hooks for me, never touch ~/.claude/settings.json.
+```
+
 ## 5. Add code folders
 
 ```text

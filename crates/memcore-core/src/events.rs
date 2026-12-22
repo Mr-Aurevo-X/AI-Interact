@@ -114,7 +114,7 @@ pub fn classify_hook(v: &Value) -> Option<MemEvent> {
 }
 
 pub const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch"];
-pub const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+pub const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"];
 pub const RUN_TOOLS: &[&str] = &["Bash", "PowerShell", "BashOutput", "KillShell", "Monitor"];
 
 /// The message Neural Core used to broadcast for a tool call, built from a relayed
@@ -127,9 +127,13 @@ pub fn brain_message_from_hook(v: &Value, now_ms: i64) -> Option<Value> {
         _ => return None,
     };
     let tool = s(v, "tool_name")?;
-    let file = s(v, "file").filter(|f| !f.is_empty());
+    let file = s(v, "file").filter(|f| !f.trim().is_empty());
     let (ty, file, detail) = if READ_TOOLS.contains(&tool.as_str()) {
-        ("read", file.or_else(|| s(v, "cwd")), None)
+        let target = match tool.as_str() {
+            "Grep" | "Glob" | "LS" => file.or_else(|| s(v, "cwd")),
+            _ => file,
+        };
+        ("read", target, None)
     } else if WRITE_TOOLS.contains(&tool.as_str()) {
         ("write", file, Some(if tool == "Write" { "create/overwrite" } else { "edit" }))
     } else if RUN_TOOLS.contains(&tool.as_str()) {

@@ -1,6 +1,7 @@
 // Memory inspector: usage history, problems per memory, CLAUDE.md coherence and recall summaries.
 // Pure helpers first (tested), then small DOM builders. All dynamic text goes through textContent.
 import { reasonOf } from './health-panel.js';
+import { shortSession } from './session-key.js';
 
 const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
 const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
@@ -59,12 +60,12 @@ export function historyLines(h, now) {
   return {
     summary: `Last used ${timeAgo(h.lastUsedMs, now)}.`,
     sessions: h.sessions.map((s) => ({
-      session: s.session,
+      session: shortSession(s.session),
       text: `${plural(s.reads, 'read')}, ${plural(s.writes, 'write')} · ${timeAgo(s.lastMs, now)}`,
     })),
     entries: h.entries.map((e) => ({
       kind: e.kind,
-      text: `${e.kind === 'read' ? 'Read' : 'Wrote'} · ${e.session ?? 'unknown session'} · ${timeAgo(e.tsMs, now)}`,
+      text: `${e.kind === 'read' ? 'Read' : 'Wrote'} · ${e.session ? shortSession(e.session) : 'unknown session'} · ${timeAgo(e.tsMs, now)}`,
     })),
   };
 }

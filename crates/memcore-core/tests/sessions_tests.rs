@@ -25,14 +25,13 @@ fn touch_keeps_latest_timestamp_and_active_is_sorted() {
 }
 
 #[test]
-fn full_id_and_its_first_8_chars_are_one_session() {
-    // Hooks and backfill carry the full id; the brain sends only its first 8 characters.
+fn same_prefix_sessions_end_independently() {
     let mut s = Sessions::default();
-    s.touch("0123abcd-1111-2222-3333-444455556666", 0);
-    s.touch("0123abcd", MIN);
-    assert_eq!(s.active(2 * MIN), vec!["0123abcd".to_string()]);
-    s.end("0123abcd-1111-2222-3333-444455556666");
-    assert!(s.active(2 * MIN).is_empty());
+    s.touch("0123abcd-A", 0);
+    s.touch("0123abcd-B", MIN);
+    assert_eq!(s.active(2 * MIN).len(), 2);
+    s.end("0123abcd-A");
+    assert_eq!(s.active(2 * MIN), vec!["0123abcd-B".to_string()]);
 }
 
 #[test]

@@ -428,6 +428,9 @@ mod tests {
         // not a reading hook, a bad id, a path-like id: nothing
         w.on_hook(&json!({"hook_event_name":"Notification","session_id":sid}));
         w.on_hook(&json!({"hook_event_name":"Stop","session_id":"../x"}));
+        // A Codex session must not read or compact the Claude session with the same raw id.
+        w.on_hook(&json!({"hook_event_name":"PreCompact","session_id":format!("codex:{sid}")}));
+        assert!(!w.lock().sessions.contains_key(&format!("codex:{sid}")));
         w.on_hook(&json!({"hook_event_name":"PreCompact","session_id":sid}));
         let got = wait_for(&rec, 2);
         assert_eq!(got[1], ContextDto { session: sid.into(), tokens: None, limit: None, limit_source: None, compact: true });

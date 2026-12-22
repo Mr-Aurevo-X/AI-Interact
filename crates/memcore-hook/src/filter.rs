@@ -1,27 +1,35 @@
 //! Allow-list for the hook payload: only these keys leave the relay.
-//! Command text, file contents, tool responses and transcript paths are never forwarded.
+//! Command text, file contents, tool responses, transcript paths and notification texts are never forwarded.
 
 use serde_json::{Map, Value};
 
+/// How much of a notification is looked at.
 const MESSAGE_MAX_CHARS: usize = 200;
+/// What Claude Code says when it only waits for the next prompt.
+const IDLE_TEXT: &str = "waiting for your input";
 
 /// Top-level string keys copied as they are.
-const PLAIN_KEYS: [&str; 8] = [
+const PLAIN_KEYS: [&str; 6] = [
     "hook_event_name",
     "session_id",
     "cwd",
     "tool_name",
     "tool_use_id",
-    "notification_type",
     "file_path",
-    "load_reason",
 ];
+
+/// Categories: copied only when they are a single technical word.
+const WORD_KEYS: [&str; 3] = ["notification_type", "load_reason", "source"];
 
 /// `tool_input` keys, in order, the first string of which becomes `file`.
 const FILE_KEYS: [&str; 3] = ["file_path", "notebook_path", "path"];
 
 fn string_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
+}
+
+fn is_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Returns the JSON body to send, or `None` when nothing must be sent (not a JSON object,
@@ -42,11 +50,17 @@ pub fn filter(raw: &[u8]) -> Option<Vec<u8>> {
             out.insert("file".into(), Value::String(file.to_string()));
         }
     }
-    if let Some(m) = string_of(&input, "message") {
-        out.insert("message".into(), Value::String(m.chars().take(MESSAGE_MAX_CHARS).collect()));
+    for key in WORD_KEYS {
+        if let Some(s) = string_of(&input, key).filter(|s| is_word(s)) {
+            out.insert(key.into(), Value::String(s.to_string()));
+        }
     }
-    if let Some(s) = string_of(&input, "source") {
-        out.insert("source".into(), Value::String(s.to_string()));
+    // The text of a notification stays here: only what it means leaves.
+    if string_of(&input, "hook_event_name") == Some("Notification")
+        && string_of(&input, "message")
+            .is_some_and(|m| m.chars().take(MESSAGE_MAX_CHARS).collect::<String>().to_lowercase().contains(IDLE_TEXT))
+    {
+        out.insert("notification_type".into(), Value::String("idle_prompt".into()));
     }
     if out.is_empty() {
         return None;

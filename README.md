@@ -3,7 +3,7 @@
 **A live, local window into what Claude Code remembers and does.** AI-Interact draws your Claude Code memory
 (memory files, `CLAUDE.md` rules, sessions) as a living 3D brain, shows one pixel-art face per running session
 in a corner of your screen, and can run your own code checks (gitleaks, ruff, cargo-audit…) on what the
-sessions touched. Everything stays on your machine.
+sessions touched. Codex sessions can show their faces too. Everything stays on your machine.
 
 ![AI-Interact demo](docs/media/ai-interact-demo.gif)
 
@@ -73,9 +73,9 @@ finished and pushed further.
 
 **Corner window (compact mode).** A small always-on-top window in a corner of the screen, with two modes:
 
-- **Faces**: one pixel-art face per live Claude Code session, with the project name and what the session is
-  doing (thinking, reading, writing, running a command, waiting for you, done, error…). A small satellite
-  orbits the face for each sub-agent the session runs.
+- **Faces**: one pixel-art face per live session, with the project name, the agent (Claude or Codex) and what
+  the session is doing (thinking, reading, writing, running a command, waiting for you, done, error…). A small
+  satellite orbits the face for each sub-agent the session runs.
 - **Brain**: a small live brain.
 
 **Tools.** Run command-line checkers you already have (gitleaks for secrets, ruff for Python, cargo-audit for
@@ -93,7 +93,7 @@ folders. A console shows the progress live, and the report is saved with its pat
 | **Reads** | `~/.claude/projects/**` | Memory files. From session transcripts: paths, timestamps, session and tool ids, session titles, model name and token counts. **Never message content.** |
 | **Reads** | `CLAUDE.md` files loaded by Claude Code | To draw the rule rings. |
 | **Reads** | Your code folders | File names, sizes and line counts. Never sent anywhere. |
-| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`. |
+| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. |
 | **Writes** | `~/.claude/settings.json` | **Only** when you press Install / Repair / Remove hooks, and always after a backup in `%LOCALAPPDATA%\AI-Interact\backups\`. |
 
 Your memories, your `CLAUDE.md` files and your code are **never modified**.
@@ -144,12 +144,13 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay used by Claude Code (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_1.0.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_1.1.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
 
-To update later: `git pull`, then the same two build commands.
+To update later: quit AI-Interact, `git pull`, run the same two build commands, start it again, then press
+**Repair hooks** if the button shows it (coming from 1.0.0, it does: the relay changed). What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -219,9 +220,10 @@ runs where, which tool it uses on which file, which memories it loads, when it w
    `Notification`, `PermissionRequest`, `SubagentStart`, `SubagentStop`, `PreCompact`;
 4. leaves every other hook alone, and refuses (changing nothing) if `settings.json` is not valid JSON.
 
-The relay reads the event, keeps only a small allow-listed summary (event name, session id, folder, tool
-name, the path of the file a tool works on, the short text of a notification), sends it to
-`127.0.0.1:3545`, prints nothing and always exits 0, so Claude Code is never slowed down or blocked.
+The relay reads the event, keeps only a small allow-listed summary (event name, session id, folder, tool name
+and tool call id, the path of the file a tool works on, why a session started or a rule was loaded, the kind of
+a notification, never its text), sends it to `127.0.0.1:3545`, prints nothing and always exits 0. If the
+app is closed or busy, it stops trying after 0.8 second, so it never blocks Claude Code.
 **Prompts, commands and file contents are never forwarded.**
 
 The button's label follows the state:
@@ -232,6 +234,43 @@ The button's label follows the state:
 - **Remove hooks**: everything is in place; pressing it removes only AI-Interact's entries, after a backup.
 
 You can always restore a copy from the `backups\` folder.
+
+### Codex sessions (optional)
+
+[Codex](https://developers.openai.com/codex) can feed the same relay, so its sessions get faces, a badge with
+the agent's name, satellites on the map and activity lines. AI-Interact does not touch Codex's configuration:
+you add the hooks yourself.
+
+1. Install the Claude Code hooks first (see above): that puts the relay in `%LOCALAPPDATA%\AI-Interact\bin\`.
+2. Create `.codex\hooks.json` in your project, or `%USERPROFILE%\.codex\hooks.json` for every project. If the
+   file already exists, add these entries to it:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "timeout": 2, "command": "cmd.exe /d /c call \"%LOCALAPPDATA%\\AI-Interact\\bin\\ai-interact-hook.exe\" --agent codex" }] }]
+  }
+}
+```
+
+3. Codex asks you to review new hooks before it runs them (`/hooks` in its command line), then open a new
+   Codex session. See the [Codex hooks documentation](https://developers.openai.com/codex/hooks).
+
+What differs from Claude Code:
+
+- `--agent codex` marks each event as coming from Codex; the same allow-list applies;
+- memories, rules and the context gauge are read from Claude Code only;
+- Codex often reads files through commands: those reads are not counted;
+- a forked Codex session stays hidden until it is used, for up to 15 seconds;
+- a session whose end Codex does not report falls asleep, then its face leaves after 12 hours.
+
+To stop, remove these entries from `hooks.json`: the **Remove hooks** button only handles Claude Code.
 
 ---
 
@@ -273,7 +312,7 @@ All four show the same data. Only one 3D view runs at a time, to keep memory use
 
 ## Faces
 
-One face per live Claude Code session. Menu ⚙ → **Face styles…** (or the **Faces** tab of the full window):
+One face per live session, Claude Code or [Codex](#codex-sessions-optional). Menu ⚙ → **Face styles…** (or the **Faces** tab of the full window):
 
 - six faces: **Blob** (default), **Robot**, **Ghost**, **Cat** (pixel art), **Sphere**, **Minimal**;
 - a **default face**, plus **one face per project folder** (all sessions in that folder use it);
@@ -434,6 +473,7 @@ Details and hardening: [SECURITY.md](SECURITY.md).
 | Symptom | Fix |
 |---|---|
 | No faces, no live activity | Install the hooks, then start a **new** Claude Code session. If the button says **Repair hooks**, press it. |
+| No face for a Codex session | Check `hooks.json` ([Codex sessions](#codex-sessions-optional)), approve the hooks in Codex, then open a new session. |
 | Hooks worked, then stopped after a rebuild | Press **Repair hooks** (refreshes the relay copy in `bin\`). |
 | The brain is empty | Add a code folder (Settings → Code folders). |
 | The browser page does not load | Another program may use port 3646: try `--browser --port 3747`. |
@@ -449,7 +489,8 @@ Details and hardening: [SECURITY.md](SECURITY.md).
 ## Uninstall
 
 1. **Remove the hooks** first: **Remove hooks** button (press **Repair hooks** first if that is what it
-   shows), or the tray menu. A backup of `settings.json` is made.
+   shows), or the tray menu. A backup of `settings.json` is made. If you added the Codex hooks, remove them
+   from its `hooks.json` yourself.
 2. Untick **Launch at startup** in the tray menu.
 3. Quit AI-Interact (tray → **Quit**).
 4. If you used the installer: Windows Settings → Apps → AI-Interact → Uninstall.

@@ -1,6 +1,7 @@
 // Faces as a control post, DOM part: badges on the tiles and the session detail card.
 // Pure data comes from control.js. All text goes through textContent.
 import { cardModel } from './control.js';
+import { displayNames, paintAgent } from './agent.js';
 
 const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
@@ -44,23 +45,24 @@ export function createCard(host, api) {
     if (id == null) { el.hidden = true; return; }
     const s = sessions.find((x) => x.id === id);
     if (!s) { hide(); return; }
-    const m = cardModel(s, ctx.get(id), now);
+    const m = cardModel({ ...s, name: displayNames(sessions).get(id) }, ctx.get(id), now);
     el.replaceChildren();
     const head = node('div', 'ctl-head');
     const title = node('div', 'ctl-title', m.title); title.title = m.title;
     const close = node('button', 'ctl-x', '×'); close.type = 'button'; close.setAttribute('aria-label', 'Close'); close.addEventListener('click', hide);
-    head.append(title, close);
+    head.append(title, paintAgent(node('span'), id), close);
     const state = node('div', `ctl-state is-${m.state}`, m.waiting != null ? `waiting for you${m.waiting ? ` · ${m.waiting}` : ''}` : m.state);
     el.append(head, state);
     if (m.warning) el.append(node('div', `ctl-warn is-${m.warning.level}`, m.warning.text));
     const folder = row('Folder', m.folder || 'unknown'); folder.querySelector('.ctl-v').title = m.folder;
-    el.append(folder, row('Last tool', m.activity || 'none yet'), row('Sub-agents', String(m.subagents)), row('Context', m.context ?? 'no reading yet'));
+    el.append(folder, row('Last tool', m.activity || 'none yet'), row('Sub-agents', String(m.subagents)));
+    if (m.showContext) el.append(row('Context', m.context ?? 'no reading yet'));
     const acts = node('div', 'ctl-actions');
     const open = node('button', 'mc-btn', 'Open folder'); open.type = 'button'; open.disabled = !m.canOpenFolder;
     open.title = m.canOpenFolder ? 'Open the project folder in Explorer' : 'This session has no project folder';
     open.addEventListener('click', () => api.openFolder(m.sessionId).then(() => note('Folder opened'), (e) => note(`Cannot open: ${e?.message ?? e}`)));
-    const copy = node('button', 'mc-btn', 'Copy session id'); copy.type = 'button'; copy.title = m.sessionId;
-    copy.addEventListener('click', () => api.copy(m.sessionId).then(() => note('Session id copied'), () => note('Cannot copy')));
+    const copy = node('button', 'mc-btn', 'Copy session id'); copy.type = 'button'; copy.title = m.copyId;
+    copy.addEventListener('click', () => api.copy(m.copyId).then(() => note('Session id copied'), () => note('Cannot copy')));
     acts.append(open, copy);
     el.append(acts);
     const status = node('div', 'ctl-msg', msg); status.setAttribute('role', 'status'); el.append(status);

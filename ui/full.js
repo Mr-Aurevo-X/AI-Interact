@@ -18,7 +18,7 @@ import { problemsFor, markMap, recallSummary, historyBody, problemsBody, createR
 import { FILTER_KEY, parseFilters } from './hud-layout.js';
 import { createColumn } from './column.js';
 import { createSessionBar } from './sessions-bar.js';
-import { createMood, createRecap, recapText, departed } from './activity.js';
+import { createMood, createRecap, recapNotes, recapText, departed } from './activity.js';
 import { createT, applyStrings, normLang, normTheme, LANG_KEY, THEME_KEY } from './i18n.js';
 import { createFacesView } from './faces-view.js';
 import { createToolsPanel, badgeCount as toolsBadgeCount, flagIds } from './tools-panel.js';
@@ -27,6 +27,8 @@ import { badges } from './faces/control.js';
 import { createCard, copyText } from './faces/card.js';
 import { notifyWaiting, ensureNotifyPermission } from './faces/notify.js';
 import { rootsView, cleanPathInput, mascotChoice, mascotValueFor, EMPTY_HINT } from './settings-view.js';
+import { agentColor, agentLabel, agentOf, rawId, sessionKey, shortSession } from './session-key.js';
+import { displayNames, withAgent } from './faces/agent.js';
 
 const T = window.__TAURI__;
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
@@ -46,15 +48,12 @@ const SWAP_FLY_MAX_MS = 1500;     // the flight to the vertebra lasts ~0.6 s; wi
 const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
 const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
 const stem = (p) => baseName(p).replace(/\.md$/i, '');
-const shortSession = (s) => (s ? String(s).slice(0, 8) : '—');
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* never mind */ } },
 };
 let lang = normLang(store.get(LANG_KEY));
 let t = createT(lang);
-/** Satellite key: the first 8 characters (the brain only sends those, the hooks send the full id). */
-const sessionKey = (s) => (s ? String(s).slice(0, 8) : null);
 function fmtDate(v) {
   if (v == null || v === '') return '—';
   const d = new Date(v);
@@ -191,7 +190,7 @@ async function refreshHooks() {
     state.hooks = await invoke('hooks_info');
     $('btnHooks').textContent = hooksLabel();
     $('btnHooks').title = state.hooks.state === 'stale'
-      ? 'ai-interact-hook entries exist but point to a different path, are incomplete, or the relay cannot be found.'
+      ? 'ai-interact-hook entries exist but point to a different path, are incomplete, or the relay is missing or older than this app.'
       : '';
     $('btnHooks').disabled = false;
   } catch (e) {
@@ -223,8 +222,8 @@ async function hooksFlow(info) {
   // absent -> install; stale -> repair (same command: rewrites the path); installed -> remove
   const action = info.state === 'installed' ? 'remove' : info.state === 'stale' ? 'repair' : 'install';
   const TEXT = {
-    install: ['Install AI-Interact hooks', 'Adds 13 ai-interact-hook entries; other hooks stay untouched.', 'Install', 'Hooks installed'],
-    repair: ['Repair AI-Interact hooks', 'Rewrites the path of the ai-interact-hook entries (and adds missing ones); other hooks stay untouched.', 'Repair', 'Hooks repaired'],
+    install: ['Install AI-Interact hooks', 'Adds 14 ai-interact-hook entries; other hooks stay untouched.', 'Install', 'Hooks installed'],
+    repair: ['Repair AI-Interact hooks', 'Refreshes the relay and the path of the ai-interact-hook entries (and adds missing ones); other hooks stay untouched.', 'Repair', 'Hooks repaired'],
     remove: ['Remove AI-Interact hooks', 'Removes only the ai-interact-hook entries; the rest of the file is left as is.', 'Remove', 'Hooks removed'],
   }[action];
   const ok = await confirmDialog(
@@ -240,7 +239,7 @@ async function hooksFlow(info) {
   $('btnHooks').disabled = true;
   try {
     const backup = await invoke(action === 'remove' ? 'hooks_uninstall' : 'hooks_install');
-    toast(backup ? `${TEXT[3]}. Backup: ${backup}` : `${TEXT[3]}: nothing to change, file untouched.`);
+    toast(backup ? `${TEXT[3]}. Backup: ${backup}` : `${TEXT[3]}: settings file already right, left untouched.`);
   } catch (e) {
     toast(`Failed: ${e}`, true);
   }
@@ -271,7 +270,7 @@ function applyGraph(g) {
   state.byId = new Map(g.nodes.map((n) => [n.id, n]));
   state.byNorm = new Map(g.nodes.filter((n) => !n.ghost).map((n) => [norm(n.id), n.id]));
   state.ringByNorm = new Map(g.claudeMd.map((p) => [norm(p), p]));
-  state.sessions = new Set(g.sessions.map(sessionKey).filter(Boolean));   // same keys as the events (8 characters)
+  state.sessions = new Set(g.sessions.map(sessionKey).filter(Boolean));   // same keys as the events (full ids)
   for (const slug of [...state.hiddenProjects]) if (!g.projects.some((p) => p.slug === slug)) state.hiddenProjects.delete(slug);
   if (state.view === 'galaxy' && !g.projects.some((p) => p.slug === state.project)) {
     toast(`Project ${state.project} has no memory left: back to the overview.`);
@@ -343,7 +342,7 @@ function renderLatest() {
 }
 
 function pushSatellites() {
-  engine?.setSatellites([...state.sessions].map((id) => ({ id })));
+  engine?.setSatellites([...state.sessions].map((id) => ({ id, color: agentColor(id) })));
 }
 
 // ------------------------------------------------------------------ overview <-> galaxy
@@ -908,7 +907,7 @@ function showTab(name) {
   if (sub) { $('subTitle').dataset.i18n = SUBPAGES[name][1]; $('subTitle').textContent = t(SUBPAGES[name][1]); }
   if (sub && !zen && !sideOpen()) setSide(true);
   facesView?.show(name === 'faces');
-  if (name === 'health' && healthPanel) {   // spec §5.3: recompute on open
+  if (name === 'health' && healthPanel) {   // recomputed on open
     invoke('get_health').then(onHealth).catch(() => {});
     invoke('claude_md_check').then((r) => rulesPanel?.update(r)).catch(() => {});
   }
@@ -1107,17 +1106,26 @@ function setMood(kind) {
 
 // ------------------------------------------------------------------ end-of-session recap
 let recapTimer = 0;
-const recapShown = new Set();
-/** A session ended (SessionEnd hook, or gone from the live faces): one card with what it did. */
+/** A session ended (SessionEnd hook, or gone from the live faces): one card with what it did. Both signals may come:
+ *  `take` empties the counts, so the second one finds nothing to show. */
 function showRecap(session, name) {
-  const key = String(session ?? '').slice(0, 8);
-  if (!key || recapShown.has(key)) return;
-  const text = recapText(recap.take(session), t);
+  const key = sessionKey(session);
+  if (!key) return;
+  column?.sessionEnd(session);
+  const counts = recap.take(session);
+  const text = recapText(counts, t);
   if (!text) return;
-  recapShown.add(key);
-  $('recapTitle').textContent = t('recap.title', { x: name || key });
+  $('recapTitle').textContent = t('recap.title', { x: withAgent(key, name || rawId(key).slice(-8)) });
   $('recapText').textContent = text;
+  $('recapText').title = counts.read || counts.modified || counts.edits || counts.commands ? t('recap.announced') : '';
   const box = $('recap');
+  for (const old of box.querySelectorAll('.mc-recap-note')) old.remove();
+  for (const note of recapNotes(counts, agentOf(key))) {
+    const p = document.createElement('p');
+    p.className = 'mc-recap-note';
+    p.textContent = t(note);
+    box.append(p);
+  }
   box.hidden = false;
   box.classList.remove('is-out');
   clearTimeout(recapTimer);
@@ -1142,8 +1150,14 @@ function refreshControl() {
   facesBoard?.update({ badges: badges(liveSessions, faceCtx, now, lastToolsDto?.issues?.sessions) });
   sessionCard?.update({ sessions: liveSessions, ctx: faceCtx }, now);
 }
+/** Who did a feed line, once several sessions are live: { name, agent, label } or null. */
+function whoOf(sid) {
+  const name = liveSessions.length > 1 ? sessionBar?.nameOf(sid) : null;
+  return name ? { name, agent: agentOf(sid), label: agentLabel(sid) } : null;
+}
 function onFaces(sessions) {
-  for (const s of departed(liveSessions, sessions)) { showRecap(s.id, s.name); faceCtx.delete(s.id); }
+  const names = displayNames(liveSessions);
+  for (const s of departed(liveSessions, sessions)) { showRecap(s.id, names.get(s.id)); faceCtx.delete(s.id); }
   notifyWaiting(facesSeen ? liveSessions : null, sessions, appSettings);
   facesSeen = true;
   liveSessions = sessions;
@@ -1350,7 +1364,7 @@ async function start() {
   column = createColumn({
     feed: $('feed'), today: $('today'), memTiles: $('memTiles'), latest: $('latest'),
     codeTiles: $('codeTiles'), langs: $('langs'), scanFoot: $('scanFoot'), rootLine: $('rootLine'),
-  }, { t, lang, onOpenMemory: selectAndFly, whoOf: (sid) => (liveSessions.length > 1 ? sessionBar?.nameOf(sid) : null) });
+  }, { t, lang, onOpenMemory: selectAndFly, whoOf });
   sessionBar = createSessionBar($('sessionChips'), { t: (k, v) => t(k, v), onPick: () => setBoard(true) });   // t changes with the language
   applyLook();
   setInterval(() => setMood(null), 1000);   // back to "Resting" after a quiet moment
@@ -1384,7 +1398,7 @@ async function start() {
   toolsPanel = createToolsPanel($('tools'), {
     invoke, t: (k, v) => t(k, v), toast,
     openFinding: (path, line) => invoke('open_finding', { path, line }).catch((e) => toast(`Cannot open the file: ${e?.message ?? e}`, true)),
-    sessions: () => liveSessions.map((s) => ({ id: s.id, name: s.name || String(s.id).slice(0, 8) })),
+    sessions: () => { const names = displayNames(liveSessions); return liveSessions.map((s) => ({ id: s.id, name: withAgent(s.id, names.get(s.id) || rawId(s.id).slice(-8)) })); },
     folders: () => (appSettings?.codeRoots ?? []).map((p) => ({ path: p, name: String(p).split(/[\\/]/).filter(Boolean).pop() || p })),
   });
   healthPanel = createHealthPanel($('health'), { onOpen: selectAndFly, toast, setBadge: setHealthBadge });

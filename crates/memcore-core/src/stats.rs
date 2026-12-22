@@ -3,7 +3,6 @@ use crate::events::{norm_path, MemEvent, MemEventKind};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use crate::lines::for_each_line;
-use crate::sessions::short_id;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -15,7 +14,7 @@ pub struct Stat {
     pub writes: u32,
     pub last_recall: Option<i64>,
     pub last_write: Option<i64>,
-    /// Last 5 distinct session ids (`short_id`), most recent last.
+    /// Last 5 distinct session ids, most recent last.
     pub sessions: Vec<String>,
 }
 
@@ -119,7 +118,7 @@ impl Journal {
                 s.recalls += 1;
                 s.last_recall = Some(s.last_recall.map_or(e.ts_ms, |t| t.max(e.ts_ms)));
             }
-            if let Some(sid) = e.session.as_deref().map(short_id) {
+            if let Some(sid) = e.session.as_deref() {
                 s.sessions.retain(|x| x != sid);
                 s.sessions.push(sid.to_string());
                 if s.sessions.len() > 5 {

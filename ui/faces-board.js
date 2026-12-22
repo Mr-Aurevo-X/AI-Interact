@@ -5,6 +5,7 @@
 import { mountFace, normFolder } from './faces/catalog.js';
 import { cornerModel } from './faces/corner.js';
 import { paintBadges } from './faces/card.js';
+import { paintAgent } from './faces/agent.js';
 
 export const TILE = { w: 128, h: 150 };
 const GAP = 12;
@@ -63,6 +64,10 @@ export function boardLayout(sessions, settings, size, tile = TILE, overrides = {
   return out;
 }
 
+const DRAG_PX = 4;
+/** Pointer travel since the press, in px: a shorter one is a click made by an unsteady hand. */
+export const isDrag = (dx, dy) => Math.hypot(dx, dy) >= DRAG_PX;
+
 const node = (tag, cls) => { const n = document.createElement(tag); if (cls) n.className = cls; return n; };
 
 /**
@@ -83,6 +88,11 @@ export function createFacesBoard(box, api) {
   });
 
   const size = () => ({ w: box.clientWidth, h: box.clientHeight });
+  /** The pressed tile can go away under the pointer: its pointerup never comes, so the press ends here. */
+  const dropTile = (id, t) => {
+    t.handle.dispose(); t.el.remove(); tiles.delete(id);
+    if (drag?.el === t.el) drag = null;
+  };
   const clearTiles = () => { for (const t of tiles.values()) { t.handle.dispose(); t.el.remove(); } tiles.clear(); };
 
   function makeTile(id) {
@@ -90,7 +100,7 @@ export function createFacesBoard(box, api) {
     const host = node('div', 'fb-face');
     const name = node('div', 'fb-name');
     const detail = node('div', 'fb-detail');
-    el.append(host, name, detail);
+    el.append(host, paintAgent(node('div'), id), name, detail);
     if (id) el.addEventListener('pointerdown', (ev) => startDrag(ev, id, el));
     return { el, host, name, detail };
   }
@@ -98,7 +108,7 @@ export function createFacesBoard(box, api) {
   function startDrag(ev, id, el) {
     if (ev.button !== 0 || drag) return;
     const b = box.getBoundingClientRect();
-    drag = { id, el, dx: ev.clientX - b.left - el.offsetLeft, dy: ev.clientY - b.top - el.offsetTop, pid: ev.pointerId, moved: false };
+    drag = { id, el, dx: ev.clientX - b.left - el.offsetLeft, dy: ev.clientY - b.top - el.offsetTop, x0: ev.clientX, y0: ev.clientY, pid: ev.pointerId, moved: false };
     el.setPointerCapture?.(ev.pointerId);
     el.classList.add('is-dragging');
     el.addEventListener('pointermove', onMove);
@@ -109,6 +119,7 @@ export function createFacesBoard(box, api) {
   const clampPx = (x, y) => { const m = maxPx(size(), TILE); return { x: Math.min(Math.max(0, x), m.x), y: Math.min(Math.max(0, y), m.y) }; };
   function onMove(ev) {
     if (!drag || ev.pointerId !== drag.pid) return;
+    if (!drag.moved && !isDrag(ev.clientX - drag.x0, ev.clientY - drag.y0)) return;
     const b = box.getBoundingClientRect();
     const p = clampPx(ev.clientX - b.left - drag.dx, ev.clientY - b.top - drag.dy);
     drag.el.style.left = p.x + 'px'; drag.el.style.top = p.y + 'px';
@@ -140,10 +151,10 @@ export function createFacesBoard(box, api) {
     for (const id of Object.keys(overrides)) if (!ids.has(id)) delete overrides[id];
     const layout = boardLayout(sessions, settings, sz, TILE, overrides);
     const live = new Set(layout.map((e) => e.id));
-    for (const [id, t] of tiles) if (!live.has(id)) { t.handle.dispose(); t.el.remove(); tiles.delete(id); }
+    for (const [id, t] of tiles) if (!live.has(id)) dropTile(id, t);
     for (const e of layout) {
       let t = tiles.get(e.id);
-      if (t && t.key !== e.face) { t.handle.dispose(); t.el.remove(); tiles.delete(e.id); t = undefined; }
+      if (t && t.key !== e.face) { dropTile(e.id, t); t = undefined; }
       if (!t) {
         t = makeTile(e.id);
         t.handle = mountFace(t.host, e.face); t.key = e.face;

@@ -3,10 +3,11 @@
 //! Everything here runs without a Tauri runtime: emission goes through `Emit`.
 
 use crate::code::{normalize_roots, CodeSet};
+use crate::diag::Diag;
 use crate::commands::{graph_dto, health_dto, CodeEventDto, FaceDto, FacesDto, GraphDto, HealthDto, SettingsDto, TreeDiffDto, TreeDto};
 use memcore_core::backfill::backfill;
 use memcore_core::faces::{project_slug, Faces};
-use memcore_core::graph::{build_graph, pretty_slug};
+use memcore_core::graph::{build_graph, folder_label};
 use memcore_core::health::{health, is_local_disk};
 use memcore_core::events::{brain_message_from_hook, classify_brain, classify_hook, is_memory_path, norm_path, MemEvent, MemEventKind};
 use memcore_core::memory::{parse_memory, Memory};
@@ -18,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,8 +32,8 @@ const WRITE_DEDUP_MS: i64 = 5_000;
 const MAX_HOOK_BODY: u64 = 1 << 20;
 /// At most one live-triggered `mem://graph` per second.
 const GRAPH_MIN_INTERVAL: Duration = Duration::from_secs(1);
-/// How often the active-session list is compared with the last emitted graph (30-min expiry).
-const SESSION_TICK: Duration = Duration::from_secs(60);
+/// How often the deadlines of the faces and the satellites are judged.
+const TICK: Duration = Duration::from_secs(1);
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -345,6 +346,9 @@ pub struct Core {
     pub cache: MemCache,
     pub journal: Journal,
     pub sessions: Sessions,
+    faces: Faces,
+    /// Journal immediately, but hold the start that would create a satellite in the UI.
+    deferred_starts: HashMap<String, MemEvent>,
     pub settings: SettingsDto,
     pub brain_online: bool,
     /// Project folder tree: real folders per slug (never change), and the last tree with the memory counts and
@@ -387,6 +391,8 @@ impl Core {
                 cache,
                 journal,
                 sessions: Sessions::default(),
+                faces: Faces::default(),
+                deferred_starts: HashMap::new(),
                 settings,
                 brain_online: false,
                 folders: Mutex::default(),
@@ -408,27 +414,41 @@ impl Core {
             if let Some(r) = self.session_start_recall(&batch[0]) {
                 batch.push(r);
             }
-            for e in batch {
+            for mut e in batch {
+                let mut visible = true;
+                let mut unknown = false;
                 if let Some(sid) = &e.session {
                     if e.kind == MemEventKind::SessionEnd {
                         self.sessions.end(sid);
+                        visible = self.deferred_starts.remove(sid).is_none();
+                    } else if self.faces.is_ended(sid) {
+                        // Late hook of an ended session: journaled, not shown.
+                        visible = false;
+                    } else if self.faces.is_pending(sid) {
+                        visible = false;
+                        if e.kind == MemEventKind::SessionStart {
+                            self.deferred_starts.entry(sid.clone()).or_insert_with(|| e.clone());
+                        }
+                    } else if e.kind == MemEventKind::ClaudeMdLoad && !self.faces.is_visible(sid) {
+                        // Provisional id of a resume, or a session that has not started yet.
+                        unknown = true;
                     } else {
                         self.sessions.touch(sid, e.ts_ms);
                     }
                 }
-                if !self.should_journal(&e) {
-                    out.push(e);
-                    continue;
-                }
-                match self.journal.append(std::slice::from_ref(&e)) {
-                    // Resume/compact replays SessionStart: MEMORY.md still flashes, journaled once.
-                    Ok(0) if is_session_start_recall(&e) => out.push(e),
-                    Ok(0) => {}
-                    Ok(_) => out.push(e),
-                    Err(err) => {
-                        log(&format!("journal indisponible : {err}"));
-                        out.push(e);
+                if self.should_journal(&e) {
+                    match self.journal.append(std::slice::from_ref(&e)) {
+                        // Resume/compact replays SessionStart: MEMORY.md still flashes, journaled once.
+                        Ok(0) if !is_session_start_recall(&e) => continue,
+                        Err(err) => log(&format!("journal indisponible : {err}")),
+                        _ => {}
                     }
+                }
+                if visible {
+                    if unknown {
+                        e.session = None;
+                    }
+                    out.push(e);
                 }
             }
         }
@@ -467,6 +487,7 @@ impl Core {
             return None;
         }
         let sid = e.session.as_ref()?;
+        if sid.starts_with("codex:") { return None; }
         let cwd = e.path.as_ref()?.to_string_lossy().into_owned();
         let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let index = self.paths.projects.join(slug).join("memory").join("MEMORY.md");
@@ -630,6 +651,17 @@ pub fn health_path_exists(p: &Path, drive_is_local: impl Fn(char) -> bool) -> Op
 /// Shared handle used by the sources and the commands.
 #[derive(Clone)]
 pub struct Live {
+    /// Keep a hook's face, event and code emissions together across receiver threads and ticks.
+    dispatch: Arc<Mutex<()>>,
+    /// Hooks received and not handled yet.
+    queued: Arc<AtomicUsize>,
+    /// Held while a hook is dated and queued: the queue is in time order.
+    admission: Arc<Mutex<()>>,
+    /// Hooks refused (503) since the app started.
+    refused: Arc<AtomicU64>,
+    /// When the deadlines were last judged.
+    judged: Arc<AtomicI64>,
+    diag: Arc<Diag>,
     core: Arc<Mutex<Core>>,
     emit: Arc<dyn Emit>,
     request: Arc<GraphRequest>,
@@ -641,8 +673,6 @@ pub struct Live {
     brain_scan: Arc<Mutex<Option<memcore_core::codescan::CodeScan>>>,
     /// Last scan this app made itself (brain offline), with when it finished.
     local_scan: Arc<Mutex<HashMap<String, (Instant, memcore_core::codescan::CodeScan)>>>,
-    /// One face per live Claude Code session (fed by the hooks, ticked every second).
-    faces: Arc<Mutex<Faces>>,
     /// Exact context fill per session, read from the transcripts (`mem://context`).
     pub ctx: Arc<crate::ctxwatch::ContextWatch>,
     /// Browser-mode event clients: every emission also goes to them (nothing to do while empty).
@@ -677,9 +707,16 @@ impl Live {
         let code = Arc::new(CodeSet::new(emit.clone(), roots, drive_is_local));
         let ctx = Arc::new(crate::ctxwatch::ContextWatch::new(core.paths.projects.clone(), emit.clone()));
         ctx.set_policy(core.settings.limit_policy());
+        let diag = Arc::new(Diag::new(&core.paths.data));
         let core = Arc::new(Mutex::new(core));
         ctx.set_on_learn(learned_limit_saver(core.clone()));
         Live {
+            dispatch: Arc::default(),
+            queued: Arc::default(),
+            admission: Arc::default(),
+            refused: Arc::default(),
+            judged: Arc::default(),
+            diag,
             ctx,
             code,
             core,
@@ -688,7 +725,6 @@ impl Live {
             shown_sessions: Arc::default(),
             brain_scan: Arc::default(),
             local_scan: Arc::default(),
-            faces: Arc::default(),
             web,
             tools: Arc::default(),
         }
@@ -796,17 +832,19 @@ impl Live {
     }
 
     fn faces_at(&self, now_ms: i64) -> FacesDto {
-        let snap = self.faces.lock().unwrap_or_else(|p| p.into_inner()).snapshot(now_ms);
         let core = self.lock();
+        let snap = core.faces.snapshot(now_ms);
         let sessions = snap
             .into_iter()
             .map(|s| {
                 let name = if s.folder.is_empty() {
-                    format!("Session {}", s.id.chars().take(8).collect::<String>())
+                    let raw = s.id.strip_prefix("codex:").unwrap_or(&s.id);
+                    let start = raw.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
+                    format!("Session {}", &raw[start..])
                 } else {
                     let slug = project_slug(&s.folder);
                     let known = core.project_labels.lock().unwrap_or_else(|p| p.into_inner()).get(&slug.to_lowercase()).cloned();
-                    known.unwrap_or_else(|| pretty_slug(&slug, &core.settings.nicknames))
+                    known.unwrap_or_else(|| folder_label(&s.folder, &core.settings.nicknames))
                 };
                 let state = serde_json::to_value(s.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
                 FaceDto { id: s.id, folder: s.folder, name, state, detail: s.detail, subagents: s.subagents, last_ms: s.last_ms, since_ms: s.since_ms }
@@ -820,14 +858,17 @@ impl Live {
     }
 
     /// Feeds one relayed hook payload to the face state machine; emits `mem://faces` on a change.
-    pub fn on_hook_faces(&self, v: &Value, now_ms: i64) {
-        let changed = self.faces.lock().unwrap_or_else(|p| p.into_inner()).on_hook(v, now_ms);
-        if changed {
-            self.emit_faces(now_ms);
+    /// Returns false for a late hook of an ended session, which nothing else should follow.
+    pub fn on_hook_faces(&self, v: &Value, now_ms: i64) -> bool {
+        self.update_faces(Some(v), now_ms);
+        let ended = v["session_id"].as_str().is_some_and(|id| self.lock().faces.is_ended(id));
+        if ended && v["hook_event_name"] != "SessionEnd" {
+            return false;
         }
         if let Some(done) = self.tools.note_hook(v) {
             crate::tools::auto_run(self, done);
         }
+        true
     }
 
     /// `mem://tools` for the app windows and the browser-mode clients.
@@ -842,11 +883,109 @@ impl Live {
 
     /// Time-based fallbacks (called every second by the ticker); emits only when something changed.
     pub fn tick_faces(&self, now_ms: i64) -> bool {
-        let changed = self.faces.lock().unwrap_or_else(|p| p.into_inner()).tick(now_ms);
-        if changed {
-            self.emit_faces(now_ms);
+        let _dispatch = self.dispatch.lock().unwrap_or_else(|p| p.into_inner());
+        // A hook received in time may still wait for the worker: no deadline is judged before it.
+        // The worker judges them itself as it goes (`judge_until`), so a busy queue delays none.
+        if self.queued.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        self.judge(now_ms)
+    }
+
+    /// Called by the worker before a hook received at `at`: judges the deadlines passed by then, about once a
+    /// second. The queue is in time order, so every earlier hook has been handled.
+    fn judge_until(&self, at: i64) {
+        let _dispatch = self.dispatch.lock().unwrap_or_else(|p| p.into_inner());
+        if (at - self.judged.load(Ordering::SeqCst)).abs() >= TICK.as_millis() as i64 {
+            self.judge(at);
+        }
+    }
+
+    fn judge(&self, now_ms: i64) -> bool {
+        self.judged.store(now_ms, Ordering::SeqCst);
+        let waiting = if self.diag.on() { self.lock().faces.pending_ids() } else { Vec::new() };
+        let changed = self.update_faces(None, now_ms);
+        for id in waiting {
+            let after = self.visibility(&id);
+            if after != "hidden" {
+                self.diag.note(&serde_json::json!({"session_id": id, "hook_event_name": "deadline"}), now_ms, 0, "hidden", after, self.refused.load(Ordering::SeqCst));
+            }
         }
         changed
+    }
+
+    fn visibility(&self, id: &str) -> &'static str {
+        let core = self.lock();
+        if core.faces.is_visible(id) {
+            "visible"
+        } else if core.faces.is_pending(id) {
+            "hidden"
+        } else if core.faces.is_ended(id) {
+            "ended"
+        } else {
+            "unknown"
+        }
+    }
+
+    fn update_faces(&self, hook: Option<&Value>, now_ms: i64) -> bool {
+        let mut core = self.lock();
+        let changed = match hook {
+            Some(v) => core.faces.on_hook(v, now_ms),
+            None => core.faces.tick(now_ms),
+        };
+        // Every shown face has its satellite, even without a start or memory event.
+        let Core { faces, sessions, .. } = &mut *core;
+        match hook {
+            Some(v) => {
+                if let Some(id) = v["session_id"].as_str().filter(|id| faces.is_visible(id)) {
+                    sessions.touch(id, now_ms);
+                }
+            }
+            None if changed => {
+                // Dated from its last hook, a silent session stays expired.
+                for s in faces.snapshot(now_ms) {
+                    sessions.touch(&s.id, s.last_ms);
+                }
+            }
+            None => {}
+        }
+        if !changed {
+            drop(core);
+            self.follow_sessions(hook);
+            return false;
+        }
+        let Core { faces, deferred_starts, .. } = &mut *core;
+        let mut released = Vec::new();
+        deferred_starts.retain(|id, start| {
+            if faces.is_pending(id) {
+                return true;
+            }
+            // A resume supplies its own start. Expired faces must not be resurrected.
+            if !faces.is_visible(id) || hook.is_some_and(|v| {
+                v["hook_event_name"] == "SessionStart" && v["session_id"] == id.as_str() && v["source"] != "fork"
+            }) {
+                return false;
+            }
+            released.push(start.clone());
+            false
+        });
+        drop(core);
+        self.emit_faces(now_ms);
+        if !released.is_empty() {
+            for start in released {
+                self.emit.event(&start);
+            }
+            self.request_graph();
+        }
+        self.follow_sessions(hook);
+        true
+    }
+
+    /// Tells the views when a hook added a satellite or time removed one. An end is told by its own event.
+    fn follow_sessions(&self, hook: Option<&Value>) {
+        if hook.is_none_or(|v| v["hook_event_name"] != "SessionEnd") && self.sessions_changed(now_ms()) {
+            self.request_graph();
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Core> {
@@ -987,12 +1126,10 @@ impl Live {
     /// Writes `<data>/backfill.done` once the events are journaled.
     pub fn backfill_now(&self) -> usize {
         let projects = self.lock().paths.projects.clone();
-        let (evs, metas) = backfill(&projects);
+        // Events only: a session shows on the map with its face, from its next hook.
+        let (evs, _) = backfill(&projects);
         let added = {
             let mut core = self.lock();
-            for m in &metas {
-                core.sessions.touch(&m.id, m.last_ts);
-            }
             match core.journal.append(&evs) {
                 Ok(n) => {
                     if let Err(e) = std::fs::write(core.paths.data.join(BACKFILL_MARKER), b"") {
@@ -1015,35 +1152,27 @@ impl Live {
 // ---------------------------------------------------------------- graph emitter
 
 /// One thread: serves `request_graph` (then waits `GRAPH_MIN_INTERVAL`, so requests made
-/// meanwhile are coalesced) and, every `SESSION_TICK`, re-emits when sessions expired.
+/// meanwhile are coalesced).
 /// Every `mem://graph` (sent here or elsewhere) is followed by a `mem://health` computed
 /// here, off the UI thread, at the same rate.
 pub fn start_graph_emitter(live: Live) {
     let spawned = std::thread::Builder::new().name("memcore-graph".into()).spawn(move || {
-        let mut next_tick = Instant::now() + SESSION_TICK;
         loop {
-            let (mut due, health_due) = {
+            let due = {
                 let pending = live.request.pending.lock().unwrap_or_else(|p| p.into_inner());
-                let wait = next_tick.saturating_duration_since(Instant::now());
-                let (mut pending, _) = live
+                let mut pending = live
                     .request
                     .cv
-                    .wait_timeout_while(pending, wait, |p| !p.graph && !p.health)
+                    .wait_while(pending, |p| !p.graph && !p.health)
                     .unwrap_or_else(|p| p.into_inner());
-                (std::mem::take(&mut pending.graph), pending.health)
+                std::mem::take(&mut pending.graph)
             };
-            if Instant::now() >= next_tick {
-                next_tick = Instant::now() + SESSION_TICK;
-                due |= live.sessions_changed(now_ms());
-            }
             if due {
                 live.emit_graph();
             }
-            if due || health_due {
-                live.request.set(|p| p.health = false);
-                live.emit_health();
-                std::thread::sleep(GRAPH_MIN_INTERVAL);
-            }
+            live.request.set(|p| p.health = false);
+            live.emit_health();
+            std::thread::sleep(GRAPH_MIN_INTERVAL);
         }
     });
     if let Err(e) = spawned {
@@ -1193,31 +1322,66 @@ fn classify_watch_path(p: &Path, projects: &Path) -> WatchPath {
 
 // ---------------------------------------------------------------- hook receiver
 
-/// Most hook requests handled at once; beyond that the receiver answers 503.
+/// Most requests with a body still to be read, each on its own thread; beyond that the receiver answers 503.
 const MAX_IN_FLIGHT: usize = 8;
+/// Tool hooks acknowledged and not handled yet, at most; beyond that the receiver answers 503.
+const MAX_QUEUED_HOOKS: usize = 256;
+/// Places kept for the other hooks. They are few, and losing one would show: a face that never leaves, never
+/// rests or never asks.
+const KEPT_PLACES: usize = 64;
+/// `tiny_http` hands over a request whose body is this small only once the body is read.
+const READ_AHEAD: usize = 1024;
 
 /// Listens on `addr` (`127.0.0.1:<port>`; port 0 = ephemeral). Returns the bound port.
-/// Each request is handled on its own short-lived thread, so a client that stalls
-/// while sending its body never blocks the receiver.
+/// A hook already read is queued at once, so hooks keep the order in which they were read. Everything that can
+/// wait for a client (the rest of a body, any answer) happens on a short-lived thread, never on the receiver's.
+/// Two hooks sent at the same time have no order of their own; one sent after the answer to another comes after it.
 pub fn start_receiver(addr: SocketAddr, live: Live) -> io::Result<u16> {
     let server = tiny_http::Server::http(addr).map_err(io::Error::other)?;
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(addr.port());
-    let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    // One worker: a hook acknowledged before the next one is sent is also handled before it.
+    let (queue, hooks) = mpsc::sync_channel::<(Value, i64)>(MAX_QUEUED_HOOKS + KEPT_PLACES);
+    let worker = live.clone();
+    std::thread::Builder::new().name("memcore-hooks".into()).spawn(move || {
+        for (v, at) in hooks {
+            let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                worker.judge_until(at);
+                dispatch_hook(&worker, v, at);
+            }));
+            if handled.is_err() {
+                log("hook ignored: its handling failed");
+            }
+            worker.queued.fetch_sub(1, Ordering::SeqCst);
+        }
+    })?;
     std::thread::Builder::new().name("memcore-receiver".into()).spawn(move || {
         for req in server.incoming_requests() {
-            if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
-                in_flight.fetch_sub(1, Ordering::SeqCst);
-                let _ = req.respond(tiny_http::Response::empty(503));
+            if already_read(&req) {
+                let mut req = req;
+                let status = hook_status(&mut req, &live, port, &queue);
+                let answer = std::thread::Builder::new().name("memcore-hook-ack".into()).spawn(move || {
+                    let _ = req.respond(tiny_http::Response::empty(status));
+                });
+                if answer.is_err() {
+                    log("hook not answered: thread unavailable");
+                }
                 continue;
             }
-            let (live, slot) = (live.clone(), in_flight.clone());
+            // Even a refusal waits for the rest of the body (`tiny_http` reads it before it lets go): not on this thread.
+            let (live, slots, queue) = (live.clone(), in_flight.clone(), queue.clone());
             let spawned = std::thread::Builder::new().name("memcore-hook-req".into()).spawn(move || {
-                handle_hook(req, &live, port);
-                slot.fetch_sub(1, Ordering::SeqCst);
+                let mut req = req;
+                let status = if slots.fetch_add(1, Ordering::SeqCst) < MAX_IN_FLIGHT {
+                    hook_status(&mut req, &live, port, &queue)
+                } else {
+                    count_refusal(&live);
+                    503
+                };
+                slots.fetch_sub(1, Ordering::SeqCst);
+                let _ = req.respond(tiny_http::Response::empty(status));
             });
             if spawned.is_err() {
-                // The closure (and its request) was dropped: release its slot.
-                in_flight.fetch_sub(1, Ordering::SeqCst);
                 log("hook request ignored: thread unavailable");
             }
         }
@@ -1227,6 +1391,14 @@ pub fn start_receiver(addr: SocketAddr, live: Live) -> io::Result<u16> {
 
 fn header<'a>(req: &'a tiny_http::Request, name: &'static str) -> Option<&'a str> {
     req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
+}
+
+/// A hook that can be handled without waiting for its client.
+fn already_read(req: &tiny_http::Request) -> bool {
+    req.url() == "/hook"
+        && req.body_length().is_some_and(|n| n <= READ_AHEAD)
+        && header(req, "Expect").is_none()
+        && header(req, "Connection").is_none_or(|c| !c.to_ascii_lowercase().contains("upgrade"))
 }
 
 /// Status for a request before its body is read. Browser pages cannot reach the
@@ -1256,11 +1428,49 @@ fn hook_precheck(req: &tiny_http::Request, port: u16) -> Option<u16> {
     None
 }
 
-fn handle_hook(mut req: tiny_http::Request, live: &Live, port: u16) {
-    // The parsed hook, processed only after the response is sent so that Claude Code's latency
-    // does not depend on the core lock.
-    let mut parsed: Option<Value> = None;
-    let status = match hook_precheck(&req, port) {
+// Keep legacy Claude IDs intact for transcript lookup and backfill.
+fn scope_session(v: &mut Value) {
+    if v["agent"] == "codex" {
+        if let Some(id) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
+            v["session_id"] = Value::String(format!("codex:{id}"));
+        }
+    }
+}
+
+/// Relays from before the notification categories still send the text: it is read here, then dropped.
+fn drop_message(v: &mut Value) {
+    let Some(text) = v.as_object_mut().and_then(|o| o.remove("message")) else { return };
+    if v["hook_event_name"] == "Notification" && text.as_str().is_some_and(|t| t.to_lowercase().contains("waiting for your input")) {
+        v["notification_type"] = "idle_prompt".into();
+    }
+}
+
+/// Queues a hook; false when there is no place left for it. The answer is sent after this, and the worker does
+/// the rest: Claude Code's latency does not depend on the core lock.
+fn admit(live: &Live, mut v: Value, queue: &mpsc::SyncSender<(Value, i64)>) -> bool {
+    drop_message(&mut v);
+    let tool = matches!(v["hook_event_name"].as_str(), Some("PreToolUse" | "PostToolUse" | "PostToolUseFailure"));
+    let _order = live.admission.lock().unwrap_or_else(|p| p.into_inner());
+    // Counted before it is dated: the ticker sees it, or judges an earlier time.
+    let waiting = live.queued.fetch_add(1, Ordering::SeqCst);
+    if !(tool && waiting >= MAX_QUEUED_HOOKS) && queue.try_send((v, now_ms())).is_ok() {
+        return true;
+    }
+    live.queued.fetch_sub(1, Ordering::SeqCst);
+    count_refusal(live);
+    false
+}
+
+fn count_refusal(live: &Live) {
+    let n = live.refused.fetch_add(1, Ordering::SeqCst) + 1;
+    if n.is_power_of_two() {
+        log(&format!("hook refused, too many at once ({n} since the start)"));
+    }
+}
+
+/// Reads the request, queues its hook and returns the status to answer.
+fn hook_status(req: &mut tiny_http::Request, live: &Live, port: u16, queue: &mpsc::SyncSender<(Value, i64)>) -> u16 {
+    match hook_precheck(req, port) {
         Some(s) => s,
         None if req.url() == "/reload-settings" => {
             live.reload_settings();
@@ -1273,25 +1483,40 @@ fn handle_hook(mut req: tiny_http::Request, live: &Live, port: u16) {
                 Ok(n) if n as u64 > MAX_HOOK_BODY => 413,
                 Ok(_) => match serde_json::from_slice::<Value>(&body) {
                     Err(_) => 400,
-                    Ok(v) => {
-                        parsed = Some(v);
-                        204
-                    }
+                    Ok(v) => if admit(live, v, queue) { 204 } else { 503 },
                 },
             }
         }
-    };
-    let _ = req.respond(tiny_http::Response::empty(status));
-    if let Some(v) = parsed {
-        live.on_hook_faces(&v, now_ms());
+    }
+}
+
+fn dispatch_hook(live: &Live, mut v: Value, now: i64) {
+    let _dispatch = live.dispatch.lock().unwrap_or_else(|p| p.into_inner());
+    scope_session(&mut v);
+    let traced = v["session_id"].as_str().filter(|_| live.diag.on()).map(|id| (id, live.visibility(id), now_ms() - now));
+    // Ends before it was ever shown, with or without a start: journaled, and nothing for the views.
+    let unseen = v["hook_event_name"] == "SessionEnd" && v["session_id"].as_str().is_some_and(|id| live.lock().faces.is_pending(id));
+    let current = live.on_hook_faces(&v, now);
+    if let Some((id, before, late)) = traced {
+        live.diag.note(&v, now, late, before, live.visibility(id), live.refused.load(Ordering::SeqCst));
+    }
+    if current {
         live.ctx.on_hook(&v);
-        if let Some(e) = classify_hook(&v) {
+    }
+    if let Some(mut e) = classify_hook(&v) {
+        e.ts_ms = now;
+        if unseen {
+            live.lock().ingest(vec![e]);
+        } else {
             live.push_events(vec![e]);
         }
-        if let Some(msg) = brain_message_from_hook(&v, now_ms()) {
-            let projects = live.lock().paths.projects.clone();
-            live.on_brain(&msg, &projects);
-        }
+    }
+    if !current {
+        return;
+    }
+    if let Some(msg) = brain_message_from_hook(&v, now) {
+        let projects = live.lock().paths.projects.clone();
+        live.on_brain(&msg, &projects);
     }
 }
 
@@ -1305,8 +1530,12 @@ pub fn start_all(live: &Live, needs_backfill: bool) {
     live.ctx.start();
     let l = live.clone();
     let _ = std::thread::Builder::new().name("memcore-faces".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(1));
-        l.tick_faces(now_ms());
+        std::thread::sleep(TICK);
+        // Every deadline and every expiry rests on this thread.
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.tick_faces(now_ms())));
+        if judged.is_err() {
+            log("deadlines not judged this time");
+        }
     });
     let port = live.lock().paths.port;
     match start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), live.clone()) {
@@ -1686,7 +1915,202 @@ mod tests {
         let f = live.faces();
         let by = |id: &str| f.sessions.iter().find(|s| s.id == id).unwrap().name.clone();
         assert_eq!(by("s-nick-0001"), "Home Base");
-        assert_eq!(by("nofolder-12345"), "Session nofolder");
+        assert_eq!(by("nofolder-12345"), "Session er-12345");
+    }
+
+    #[test]
+    fn face_name_keeps_the_whole_folder_name() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let folders = [("D:\\Code\\deploy\\RC-11", "RC-11"), ("D:/Work Space/my_app.v2/", "my_app.v2"),
+            ("/home/me/caf\u{e9}-bar", "caf\u{e9}-bar"), ("D:\\", "D"), ("/", "-")];
+        for (i, (cwd, _)) in folders.iter().enumerate() {
+            let start = serde_json::json!({"hook_event_name": "SessionStart", "session_id": format!("s{i}"), "cwd": cwd});
+            live.on_hook_faces(&start, 1_000);
+        }
+        let f = live.faces();
+        for (i, (_, name)) in folders.iter().enumerate() {
+            assert_eq!(f.sessions.iter().find(|s| s.id == format!("s{i}")).unwrap().name, *name);
+        }
+    }
+
+    #[test]
+    fn rules_of_an_unknown_session_show_no_face_or_satellite() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let send = |sid: &str, event: &str, offset| {
+            dispatch_hook(&live, serde_json::json!({"session_id": sid, "hook_event_name": event, "source": "resume",
+                "cwd": "C:/Projects", "file_path": "C:\\x\\CLAUDE.md"}), now_ms() + offset);
+        };
+        send("provisional", "InstructionsLoaded", 0);
+        assert!(live.faces().sessions.is_empty());
+        assert!(live.graph().sessions.is_empty());
+        {
+            // The rules still light up, but no view may attach a session to them.
+            let shown = rec.events.lock().unwrap();
+            assert_eq!(shown.len(), 1);
+            assert_eq!((shown[0].kind, shown[0].session.as_deref()), (MemEventKind::ClaudeMdLoad, None));
+        }
+        assert_eq!(live.lock().journal.events()[0].session.as_deref(), Some("provisional"));
+        send("real", "SessionStart", 1);
+        send("real", "InstructionsLoaded", 2);
+        assert_eq!(live.graph().sessions, vec!["real"]);
+        assert_eq!(rec.events.lock().unwrap().last().unwrap().session.as_deref(), Some("real"));
+    }
+
+    #[test]
+    fn a_session_known_by_its_tools_only_gets_a_satellite() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let t = now_ms();
+        let send = |id: &str, agent: &str, event: &str, at: i64| {
+            dispatch_hook(&live, serde_json::json!({"agent": agent, "session_id": id, "hook_event_name": event,
+                "tool_name": "Bash", "tool_use_id": "c", "cwd": "C:/Projects"}), at);
+        };
+        send("late", "claude", "PreToolUse", t);
+        assert_eq!(live.graph().sessions, vec!["late"]);
+        assert!(live.request.pending.lock().unwrap().graph, "the views are told");
+        // Reopened by activity after its end.
+        send("late", "claude", "SessionEnd", t + 1);
+        send("late", "claude", "Stop", t + 2);
+        assert!(live.graph().sessions.is_empty());
+        send("late", "claude", "PreToolUse", t + 6_000);
+        assert_eq!(live.graph().sessions, vec!["late"]);
+        // Unknown Codex session: hidden, then revealed by the ticker.
+        send("x", "codex", "UserPromptSubmit", t);
+        assert_eq!(live.graph().sessions, vec!["late"]);
+        live.tick_faces(t + 2_500);
+        assert_eq!(live.graph().sessions, vec!["codex:x", "late"]);
+    }
+
+    #[test]
+    fn a_codex_session_back_after_its_face_was_forgotten_gets_its_satellite() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let now = now_ms();
+        let send = |event: &str, at: i64| {
+            dispatch_hook(&live, serde_json::json!({"agent": "codex", "session_id": "x", "hook_event_name": event,
+                "tool_name": "Bash", "tool_use_id": "c", "cwd": "C:/Projects"}), at);
+        };
+        // Codex sends no end: the face is forgotten, the old activity is still recorded.
+        send("PreToolUse", now - 13 * 3_600_000);
+        live.tick_faces(now - 10_000);
+        assert!(live.faces().sessions.is_empty());
+        send("UserPromptSubmit", now - 5_000);
+        live.tick_faces(now - 2_000);
+        assert_eq!(live.faces().sessions.len(), 1);
+        assert_eq!(live.graph().sessions, vec!["codex:x"]);
+    }
+
+    #[test]
+    fn a_fork_revealed_late_is_dated_from_its_last_hook() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let now = now_ms();
+        for (id, at) in [("old", now - 40 * 60_000), ("fresh", now - 20_000)] {
+            dispatch_hook(&live, serde_json::json!({"agent": "codex", "session_id": id, "hook_event_name": "SessionStart",
+                "source": "fork", "cwd": "C:/Projects"}), at);
+        }
+        // First ticker pass after the PC slept.
+        assert!(live.tick_faces(now));
+        assert_eq!(live.faces().sessions.len(), 2);
+        assert_eq!(live.graph().sessions, vec!["codex:fresh"]);
+        assert_eq!(rec.events.lock().unwrap().len(), 2, "both starts are told");
+    }
+
+    #[test]
+    fn catch_up_adds_no_satellite_without_a_face() {
+        let (_tmp, paths) = setup();
+        std::fs::write(paths.projects.join("C--Projects").join("quiet.jsonl"), future_transcript("quiet")).unwrap();
+        let (live, _rec) = new_live(paths);
+        live.backfill_now();
+        assert!(live.faces().sessions.is_empty());
+        assert!(live.graph().sessions.is_empty());
+        // Its next hook shows both.
+        dispatch_hook(&live, serde_json::json!({"session_id": "quiet", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "cwd": "C:/Projects"}), now_ms());
+        assert_eq!(live.faces().sessions.len(), 1);
+        assert_eq!(live.graph().sessions, vec!["quiet"]);
+    }
+
+    /// The rule behind the map, over a long random life: a satellite for each shown face heard of in the last
+    /// 30 minutes, and none besides.
+    #[test]
+    fn satellites_always_match_the_recent_faces() {
+        let (_tmp, paths) = setup();
+        std::fs::write(paths.projects.join("C--Projects").join("quiet.jsonl"), future_transcript("quiet")).unwrap();
+        let (live, _rec) = new_live(paths);
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize % n
+        };
+        const HOOKS: [&str; 12] = ["SessionStart", "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+            "Notification", "Stop", "SubagentStart", "SubagentStop", "InstructionsLoaded", "SessionEnd"];
+        const GAPS: [i64; 9] = [0, 40, 900, 2_500, 6_000, 16_000, 11 * 60_000, 31 * 60_000, 13 * 3_600_000];
+        let mut t = now_ms();
+        for step in 0..4_000 {
+            t += GAPS[pick(GAPS.len())];
+            let what = match pick(10) {
+                0..=2 => {
+                    live.tick_faces(t);
+                    "tick".to_string()
+                }
+                3 if step % 50 == 0 => {
+                    live.backfill_now();
+                    "catch-up".to_string()
+                }
+                _ => {
+                    // As the worker does, or as if the last judgement was too recent.
+                    if pick(2) == 0 {
+                        live.judge_until(t);
+                    }
+                    let (agent, id) = (["claude", "codex"][pick(2)], ["a", "b", "c"][pick(3)]);
+                    let (event, source) = (HOOKS[pick(HOOKS.len())], ["startup", "resume", "fork", "compact"][pick(4)]);
+                    dispatch_hook(&live, serde_json::json!({"agent": agent, "session_id": id, "hook_event_name": event,
+                        "source": source, "tool_name": "Bash", "tool_use_id": step.to_string(), "cwd": "C:/Projects"}), t);
+                    format!("{agent}:{id} {event} {source}")
+                }
+            };
+            let core = live.lock();
+            let mut recent: Vec<String> = core.faces.snapshot(t).into_iter()
+                .filter(|s| t - s.last_ms <= memcore_core::sessions::SESSION_TTL_MS).map(|s| s.id).collect();
+            recent.sort();
+            assert_eq!(core.sessions.active(t), recent, "step {step}: {what}");
+        }
+    }
+
+    #[test]
+    fn a_ticker_change_never_renews_a_silent_session() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let now = now_ms();
+        for (id, event, at) in [("silent", "Stop", now - 40 * 60_000), ("recent", "Stop", now - 60_000)] {
+            dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": "SessionStart", "source": "startup",
+                "cwd": "C:/Projects"}), at - 1);
+            dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": event, "cwd": "C:/Projects"}), at);
+        }
+        assert!(live.tick_faces(now), "done turns idle");
+        assert_eq!(live.faces().sessions.len(), 2);
+        assert_eq!(live.graph().sessions, vec!["recent"]);
+    }
+
+    #[test]
+    fn tool_activity_keeps_the_satellite_but_an_idle_face_does_not() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let old = now_ms() - 40 * 60_000;
+        for id in ["busy", "idle"] {
+            dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": "SessionStart", "source": "startup",
+                "cwd": "C:/Projects"}), old);
+        }
+        dispatch_hook(&live, serde_json::json!({"session_id": "busy", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "cwd": "C:/Projects"}), now_ms());
+        live.tick_faces(now_ms());
+        assert_eq!(live.graph().sessions, vec!["busy"]);
+        assert_eq!(live.faces().sessions.len(), 2);
     }
 
     #[test]
@@ -1701,6 +2125,403 @@ mod tests {
         assert_eq!(rec.faces.lock().unwrap().len(), n, "no emission without a change");
         assert!(live.tick_faces(t0 + memcore_core::faces::DONE_TO_IDLE_MS + 1));
         assert_eq!(rec.faces.lock().unwrap().last().unwrap().sessions[0].state, "idle");
+    }
+
+    // ---- busy queue, refusals, late starts
+
+    fn codex(id: &str, event: &str, source: &str) -> Value {
+        serde_json::json!({"agent": "codex", "session_id": id, "hook_event_name": event, "source": source,
+            "tool_name": "Bash", "cwd": "C:/Projects"})
+    }
+
+    fn shown(live: &Live) -> Vec<String> {
+        let mut ids: Vec<String> = live.faces().sessions.into_iter().map(|s| s.id).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn a_queue_that_is_never_empty_does_not_hold_deadlines_back() {
+        let (_tmp, live, port) = receiver();
+        let now = now_ms();
+        dispatch_hook(&live, codex("quiet", "SessionStart", "fork"), now - 14_000);
+        dispatch_hook(&live, codex("ended", "SessionStart", "fork"), now - 14_000);
+        dispatch_hook(&live, codex("ended", "SessionEnd", ""), now - 10);
+        // Another hook always waits: the ticker never gets its turn.
+        live.queued.fetch_add(1, Ordering::SeqCst);
+        let mut visible_at = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(3_500) {
+            post_hook(port, &serde_json::json!({"session_id": "busy", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "cwd": "C:/Projects"}));
+            assert!(!live.tick_faces(now_ms()), "the ticker stays behind the queue");
+            if visible_at.is_none() && shown(&live).contains(&"codex:quiet".to_string()) {
+                visible_at = Some(now_ms() - (now - 14_000));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let at = visible_at.expect("the silent fork is shown while another agent keeps the queue busy");
+        assert!((15_000..17_500).contains(&at), "shown after {at} ms");
+        assert_eq!(shown(&live), vec!["busy", "codex:quiet"], "an ended fork never shows");
+        assert_eq!(live.graph().sessions, vec!["busy", "codex:quiet"]);
+    }
+
+    #[test]
+    fn a_deadline_never_passes_before_an_earlier_hook_still_queued() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        dispatch_hook(&live, codex("x", "SessionStart", "fork"), now_ms() - 14_000);
+        let other = serde_json::json!({"session_id": "busy", "hook_event_name": "UserPromptSubmit", "cwd": "C:/Projects"});
+        let busy = live.dispatch.lock().unwrap();
+        // Both in time; the worker, late, takes them after the deadline of the fork.
+        post_hook(port, &other);
+        post_hook(port, &codex("x", "SessionEnd", ""));
+        std::thread::sleep(Duration::from_millis(1_200));
+        post_hook(port, &other);
+        drop(busy);
+        eventually("worker", || live.queued.load(Ordering::SeqCst) == 0);
+        live.tick_faces(now_ms());
+        assert_eq!(shown(&live), vec!["busy"]);
+        assert!(!format!("{:?}", rec.faces.lock().unwrap()).contains("codex:x"), "not even for an instant");
+        assert!(rec.events.lock().unwrap().iter().all(|e| e.session.as_deref() != Some("codex:x")));
+    }
+
+    /// Fills the queue with tool hooks while the worker is held; returns how many were taken.
+    fn fill_queue(port: u16) -> usize {
+        let body = serde_json::json!({"session_id": "busy", "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "C:/Projects"});
+        let mut taken = 0;
+        while raw_post(port, "POST /hook", body.to_string().as_bytes()).starts_with("HTTP/1.1 204") {
+            taken += 1;
+            assert!(taken < 2_000, "the queue has a limit");
+        }
+        taken
+    }
+
+    #[test]
+    fn a_full_queue_still_takes_the_end_of_a_session() {
+        let (_tmp, live, port) = receiver();
+        for id in ["gone", "stays"] {
+            post_hook(port, &codex(id, "SessionStart", "startup"));
+        }
+        eventually("faces", || shown(&live).len() == 2);
+        let busy = live.dispatch.lock().unwrap();
+        assert!(fill_queue(port) >= 256);
+        post_hook(port, &codex("gone", "SessionEnd", ""));
+        drop(busy);
+        eventually("worker", || live.queued.load(Ordering::SeqCst) == 0);
+        assert_eq!(shown(&live), vec!["busy", "codex:stays"]);
+        assert_eq!(live.graph().sessions, vec!["busy", "codex:stays"]);
+    }
+
+    #[test]
+    fn stalled_clients_never_make_the_receiver_refuse_a_hook() {
+        let (_tmp, live, port) = receiver();
+        let stalled: Vec<TcpStream> = [100, 5_000].iter().cycle().take(40).map(|len| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let head = format!("POST /hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n{{\"hook_ev");
+            s.write_all(head.as_bytes()).unwrap();
+            s
+        }).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        for i in 0..50 {
+            post_hook(port, &codex(&format!("s{i}"), "SessionStart", "startup"));
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        eventually("faces", || shown(&live).len() == 50);
+        drop(stalled);
+    }
+
+    #[test]
+    fn hooks_are_queued_in_the_order_of_their_dates() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let (queue, hooks) = mpsc::sync_channel::<(Value, i64)>(MAX_QUEUED_HOOKS + KEPT_PLACES);
+        let senders: Vec<_> = (0..32).map(|_| {
+            let (live, queue) = (live.clone(), queue.clone());
+            std::thread::spawn(move || (0..4_000).filter(|_| admit(&live, serde_json::json!({"hook_event_name": "Stop"}), &queue)).count())
+        }).collect();
+        drop(queue);
+        let (mut taken, mut last) = (0, 0);
+        for (_, at) in hooks {
+            assert!(at >= last, "a hook dated {at} came after one dated {last}");
+            (taken, last) = (taken + 1, at);
+            live.queued.fetch_sub(1, Ordering::SeqCst);
+        }
+        assert_eq!(taken, senders.into_iter().map(|s| s.join().unwrap()).sum::<usize>(), "none lost, none twice");
+        assert_eq!(live.queued.load(Ordering::SeqCst), 0);
+        assert_eq!(live.refused.load(Ordering::SeqCst) as usize, 32 * 4_000 - taken, "each refusal is counted once");
+    }
+
+    /// The answer to a hook may have to wait for an earlier answer on the same connection.
+    #[test]
+    fn an_answer_that_waits_never_blocks_the_receiver() {
+        let (_tmp, live, port) = receiver();
+        let core = live.lock();
+        let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let body = codex("behind", "SessionStart", "startup").to_string();
+        let host = format!("Host: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n");
+        slow.write_all(format!("POST /reload-settings HTTP/1.1\r\n{host}Content-Length: 2\r\n\r\n{{}}\
+            POST /hook HTTP/1.1\r\n{host}Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        post_hook(port, &codex("other", "SessionStart", "startup"));
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        drop(core);
+        eventually("faces", || shown(&live).len() == 2);
+    }
+
+    #[test]
+    fn a_session_that_ends_before_it_is_shown_leaves_in_silence() {
+        for source in [None, Some("fork")] {
+            let (_tmp, paths) = setup();
+            let (live, rec) = new_live(paths);
+            let t = now_ms();
+            dispatch_hook(&live, codex("brief", "UserPromptSubmit", ""), t);
+            if let Some(source) = source {
+                dispatch_hook(&live, codex("brief", "SessionStart", source), t + 100);
+            }
+            dispatch_hook(&live, codex("brief", "SessionEnd", ""), t + 1_000);
+            assert!(rec.events.lock().unwrap().is_empty() && rec.faces.lock().unwrap().iter().all(|f| f.sessions.is_empty()), "{source:?}");
+            let journaled = live.lock().journal.events().iter().filter(|e| e.kind == MemEventKind::SessionEnd).count();
+            assert_eq!(journaled, 1, "{source:?}");
+            // One that was shown still says goodbye.
+            dispatch_hook(&live, codex("seen", "SessionStart", "startup"), t);
+            dispatch_hook(&live, codex("seen", "SessionEnd", ""), t + 1_000);
+            assert!(rec.events.lock().unwrap().iter().any(|e| e.kind == MemEventKind::SessionEnd));
+        }
+    }
+
+    #[test]
+    fn hundreds_of_hooks_at_once_leave_the_right_faces() {
+        let (_tmp, live, port) = receiver();
+        // The ticker runs all along, much faster than the real one.
+        let (ticked, stop) = (live.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let stopped = stop.clone();
+        let ticker = std::thread::spawn(move || while !stopped.load(Ordering::SeqCst) {
+            ticked.tick_faces(now_ms());
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        // 40 agents at the same time, each sending its own hooks one after the other, as Claude and Codex do.
+        let agents: Vec<_> = (0..40).map(|n| std::thread::spawn(move || {
+            let agent = if n % 2 == 0 { "codex" } else { "claude" };
+            let send = |event: &str| {
+                let v = serde_json::json!({"agent": agent, "session_id": format!("same-{}", n / 2), "hook_event_name": event,
+                    "source": "startup", "tool_name": "Bash", "tool_use_id": "t", "cwd": "C:/Projects",
+                    // Too long to be read ahead: these go through a thread of their own.
+                    "file": "x".repeat(if n % 5 == 0 { 2 * READ_AHEAD } else { 0 })});
+                let mut tries = 0;
+                while !raw_post(port, "POST /hook", v.to_string().as_bytes()).starts_with("HTTP/1.1 204") {
+                    tries += 1;
+                    assert!(tries < 50, "{event} never taken");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            send("SessionStart");
+            for _ in 0..6 {
+                send("PreToolUse");
+                send("PostToolUse");
+            }
+            send("Stop");
+            if n % 4 < 2 {
+                send("SessionEnd");
+            }
+        })).collect();
+        agents.into_iter().for_each(|a| a.join().unwrap());
+        let t = Instant::now();
+        while live.queued.load(Ordering::SeqCst) > 0 {
+            assert!(t.elapsed() < Duration::from_secs(20), "the worker keeps up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::SeqCst);
+        ticker.join().unwrap();
+        let dates: Vec<i64> = live.lock().journal.events().iter().map(|e| e.ts_ms).collect();
+        assert!(!dates.is_empty() && dates.is_sorted(), "hooks are handled in the order of their dates");
+        let mut want: Vec<String> = (0..40).filter(|n| n % 4 >= 2)
+            .map(|n| format!("{}same-{}", if n % 2 == 0 { "codex:" } else { "" }, n / 2)).collect();
+        want.sort();
+        assert_eq!(shown(&live), want);
+        assert_eq!(live.graph().sessions, want);
+        assert!(live.faces().sessions.iter().all(|s| s.state == "done"), "every Stop came last");
+    }
+
+    #[test]
+    fn starts_that_come_late_or_never() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let t = now_ms();
+        let send = |id: &str, event: &str, source: &str, at: i64| dispatch_hook(&live, codex(id, event, source), t + at);
+        // The start overtaken by the prompt, in time: the fork is recognised.
+        send("late", "UserPromptSubmit", "", 0);
+        send("late", "SessionStart", "fork", 1_900);
+        // No start at all, or one after the 2 s wait: shown as an ordinary session, and never hidden again.
+        send("never", "UserPromptSubmit", "", 0);
+        send("too-late", "UserPromptSubmit", "", 0);
+        // The end first: nothing shows.
+        send("over", "SessionEnd", "", 0);
+        send("over", "SessionStart", "fork", 10);
+        assert!(shown(&live).is_empty());
+        live.tick_faces(t + 2_000);
+        assert_eq!(shown(&live), vec!["codex:never", "codex:too-late"]);
+        send("too-late", "SessionStart", "fork", 2_500);
+        assert_eq!(shown(&live), vec!["codex:never", "codex:too-late"]);
+        // Technical hooks that are neither a tool nor a request keep a fork hidden.
+        for (i, event) in ["Stop", "Notification", "PreCompact", "SubagentStart", "SubagentStop", "InstructionsLoaded"].iter().enumerate() {
+            send("late", event, "", 3_000 + i as i64);
+        }
+        live.tick_faces(t + 16_899);
+        assert_eq!(shown(&live), vec!["codex:never", "codex:too-late"]);
+        live.tick_faces(t + 16_900);
+        assert_eq!(shown(&live), vec!["codex:late", "codex:never", "codex:too-late"]);
+        assert_eq!(live.graph().sessions, shown(&live));
+    }
+
+    /// Many random lives of a fork among busy agents: nothing shows it before a real reason, and a reason shows it at once.
+    #[test]
+    fn a_fork_stays_hidden_until_a_real_reason() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let mut seed = 0xD1B5_4A32_D192_ED03_u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize % n
+        };
+        let mut t = now_ms();
+        for life in 0..400 {
+            let id = format!("fork-{life}");
+            let key = format!("codex:{id}");
+            t += 20_000;
+            // The prompt may overtake the start.
+            let mut prompts = 0;
+            if pick(4) == 0 {
+                dispatch_hook(&live, codex(&id, "UserPromptSubmit", ""), t);
+                prompts += 1;
+                t += pick(1_900) as i64;
+            }
+            let start = t;
+            dispatch_hook(&live, codex(&id, "SessionStart", "fork"), t);
+            loop {
+                t += pick(1_500) as i64;
+                live.judge_until(t);
+                // Two other sessions, one with the same raw id, keep working in the same folder.
+                for other in ["busy", id.as_str()] {
+                    dispatch_hook(&live, serde_json::json!({"session_id": other, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                        "cwd": "C:/Projects"}), t);
+                }
+                // The deadline is judged about once a second.
+                let due = t - start >= 16_000;
+                let event = ["Stop", "Notification", "PreCompact", "SubagentStart", "SubagentStop", "SessionStart", "UserPromptSubmit",
+                    "PreToolUse", "PostToolUse", "PermissionRequest", "SessionEnd"][pick(11)];
+                let told = rec.events.lock().unwrap().len();
+                let hidden = !shown(&live).contains(&key);
+                if t - start < 15_000 {
+                    assert!(hidden, "life {life}: shown {} ms after its start without a reason", t - start);
+                } else if due {
+                    assert!(!hidden, "life {life}: still hidden after {} ms", t - start);
+                }
+                dispatch_hook(&live, codex(&id, event, "fork"), t);
+                prompts += usize::from(event == "UserPromptSubmit");
+                let reason = matches!(event, "PreToolUse" | "PostToolUse" | "PermissionRequest") || prompts == 2 || !hidden;
+                if event == "SessionEnd" {
+                    assert!(!shown(&live).contains(&key));
+                    if hidden {
+                        assert_eq!(rec.events.lock().unwrap().len(), told, "life {life}: a hidden fork ends in silence");
+                    }
+                    break;
+                }
+                if t - start < 15_000 {
+                    assert_eq!(shown(&live).contains(&key), reason, "life {life}: {event} after {} ms", t - start);
+                }
+                let satellite = live.lock().sessions.active(t).contains(&key);
+                assert_eq!(satellite, shown(&live).contains(&key), "life {life}: {event}");
+                if shown(&live).contains(&key) {
+                    dispatch_hook(&live, codex(&id, "SessionEnd", ""), t + 1);
+                    break;
+                }
+            }
+            dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": "SessionEnd"}), t + 2);
+        }
+        assert_eq!(shown(&live), vec!["busy"]);
+    }
+
+    #[test]
+    fn the_trace_tells_what_showed_a_face_and_the_tool_name() {
+        let (_tmp, paths) = setup();
+        let data = paths.data.clone();
+        let (live, _rec) = new_live(paths);
+        let t = now_ms() - 30_000;
+        dispatch_hook(&live, codex("PRIVATE-0", "SessionStart", "fork"), t);
+        assert!(!data.join("diagnostic.jsonl").exists(), "off by default");
+        std::fs::write(data.join("diagnostic.on"), b"").unwrap();
+        let (live, _rec) = { drop(live); let mut p = setup().1; p.data = data.clone(); new_live(p) };
+        for (id, event, source, at) in [("PRIVATE-1", "SessionStart", "fork", 0), ("PRIVATE-1", "UserPromptSubmit", "", 100),
+            ("PRIVATE-2", "SessionStart", "fork", 200), ("PRIVATE-1", "PreToolUse", "", 300)] {
+            dispatch_hook(&live, codex(id, event, source), t + at);
+        }
+        live.tick_faces(t + 15_200);
+        let text = std::fs::read_to_string(data.join("diagnostic.jsonl")).unwrap();
+        assert!(!text.contains("PRIVATE") && !text.contains("Projects"), "{text}");
+        let got: Vec<String> = text.lines().map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            let s = |k: &str| v[k].as_str().unwrap_or("-").to_string();
+            format!("{} {} {} {} {}>{}", v["at"].as_i64().unwrap() - t, s("session"), s("event"), s("tool"), s("before"), s("after"))
+        }).collect();
+        assert_eq!(got, vec!["0 codex-1 SessionStart Bash unknown>hidden", "100 codex-1 UserPromptSubmit Bash hidden>hidden",
+            "200 codex-2 SessionStart Bash unknown>hidden", "300 codex-1 PreToolUse Bash hidden>visible", "15200 codex-2 deadline - hidden>visible"]);
+    }
+
+    // ---- the map follows an expiry
+
+    #[test]
+    fn an_expired_satellite_leaves_the_map_within_seconds() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        start_graph_emitter(live.clone());
+        let l = live.clone();
+        // The ticker of `start_all`.
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            l.tick_faces(now_ms());
+        });
+        let hook = |id: &str, at: i64| dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": "SessionStart",
+            "source": "startup", "cwd": "C:/Projects"}), at);
+        let now = now_ms();
+        hook("fresh", now);
+        hook("old", now - memcore_core::sessions::SESSION_TTL_MS + 1_500);
+        let last = || rec.graphs.lock().unwrap().last().map(|g| g.sessions.clone()).unwrap_or_default();
+        assert!(wait_until(Duration::from_secs(1), || last() == ["fresh", "old"]), "both on the map: {:?}", last());
+        assert!(wait_until(Duration::from_secs(5), || last() == ["fresh"]), "still on the map: {:?}", last());
+        assert_eq!(live.faces().sessions.len(), 2, "the sleeping face stays");
+        // Nothing changes any more: the map is not sent again and again.
+        std::thread::sleep(Duration::from_millis(1_200));
+        let sent = rec.graphs.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(rec.graphs.lock().unwrap().len(), sent);
+    }
+
+    // ---- notification text
+
+    #[test]
+    fn the_text_of_a_notification_goes_no_further_than_the_receiver() {
+        let (_tmp, paths) = setup();
+        let data = paths.data.clone();
+        let (live, rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        // What a relay from before this version sends.
+        for (id, text, state) in [("idle", "Claude is Waiting For Your Input PRIVATE-MARK", "idle"), ("ask", "PRIVATE-MARK needs you", "wait")] {
+            post_hook(port, &serde_json::json!({"hook_event_name": "SessionStart", "session_id": id, "source": "startup", "cwd": "C:/Projects"}));
+            post_hook(port, &serde_json::json!({"hook_event_name": "Notification", "session_id": id, "message": text, "cwd": "C:/Projects"}));
+            eventually("worker", || live.queued.load(Ordering::SeqCst) == 0);
+            assert_eq!(live.faces().sessions.iter().find(|s| s.id == id).unwrap().state, state, "{id}");
+        }
+        let seen = format!("{:?}{:?}{:?}", rec.faces.lock().unwrap(), rec.events.lock().unwrap(), rec.codes.lock().unwrap());
+        assert!(!seen.contains("PRIVATE-MARK"), "{seen}");
+        for f in std::fs::read_dir(&data).unwrap().flatten().filter(|f| f.path().is_file()) {
+            assert!(!String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).contains("PRIVATE-MARK"), "{:?}", f.path());
+        }
     }
 
     // ---- write / create deduplication, backfill marker, debounce
@@ -1905,6 +2726,251 @@ mod tests {
     }
 
     #[test]
+    fn pending_fork_is_journaled_without_a_face_or_satellite() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let t = now_ms();
+        let send = |id: &str, event: &str, offset| {
+            dispatch_hook(&live, serde_json::json!({
+                "agent":"codex", "session_id":id, "hook_event_name":event,
+                "cwd":"C:/Projects", "source":"fork"
+            }), t + offset);
+        };
+        send("short", "SessionStart", 0);
+        send("short", "UserPromptSubmit", 1);
+        assert!(live.graph().sessions.is_empty());
+        assert!(live.faces().sessions.is_empty());
+        send("short", "SessionEnd", 14_999);
+        assert!(!live.tick_faces(t + 15_000));
+        assert_eq!(live.lock().journal.events().len(), 2);
+        assert!(rec.events.lock().unwrap().is_empty());
+        assert!(rec.faces.lock().unwrap().is_empty());
+        send("long", "SessionStart", 20_000);
+        assert!(!live.tick_faces(t + 34_999));
+        assert!(live.tick_faces(t + 35_000));
+        assert_eq!(live.graph().sessions, vec!["codex:long"]);
+        assert_eq!(live.faces().sessions[0].id, "codex:long");
+        assert_eq!(rec.events.lock().unwrap().len(), 1);
+        assert!(live.lock().deferred_starts.is_empty());
+        send("long", "SessionEnd", 36_000);
+        assert!(live.graph().sessions.is_empty());
+        assert_eq!(rec.events.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hooks_are_handled_in_the_order_they_were_acknowledged() {
+        let (_tmp, paths) = setup();
+        let root = paths.projects.clone();
+        let (live, rec) = new_live(paths);
+        live.code.replace(vec![root]);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        for round in 0..20 {
+            let busy = live.dispatch.lock().unwrap();
+            for i in 0..6 {
+                post_hook(port, &serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+                    "tool_name": "Bash", "tool_use_id": format!("{round}-{i}"), "cwd": "C:/Projects"}));
+            }
+            drop(busy);
+            eventually("codes", || rec.codes.lock().unwrap().len() == 6);
+            let got: Vec<_> = rec.codes.lock().unwrap().drain(..).filter_map(|c| c.tool_use_id).collect();
+            assert_eq!(got, (0..6).map(|i| format!("{round}-{i}")).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn late_hooks_leave_no_face_satellite_or_recap_but_stay_journaled() {
+        let (_tmp, paths) = setup();
+        let root = paths.projects.clone();
+        let (live, rec) = new_live(paths);
+        live.code.replace(vec![root]);
+        let t = now_ms();
+        let send = |agent: &str, event: &str, source: &str, offset| {
+            dispatch_hook(&live, serde_json::json!({"agent":agent, "session_id":"same", "hook_event_name":event,
+                "source":source, "cwd":"C:/Projects", "tool_name":"Bash", "tool_use_id":"call"}), t + offset);
+        };
+        send("claude", "SessionStart", "startup", 0);
+        send("codex", "SessionStart", "startup", 1);
+        send("codex", "SessionEnd", "", 2);
+        let shown = rec.events.lock().unwrap().len();
+        for event in ["PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit"] {
+            send("codex", event, "", 3);
+        }
+        // Same raw id: the Claude session is untouched.
+        assert_eq!(live.graph().sessions, vec!["same"]);
+        assert_eq!(live.faces().sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["same"]);
+        assert!(rec.codes.lock().unwrap().is_empty());
+        assert_eq!(rec.events.lock().unwrap().len(), shown);
+        send("codex", "SessionStart", "resume", 4);
+        send("codex", "PreToolUse", "", 5);
+        assert_eq!(live.graph().sessions, vec!["codex:same", "same"]);
+        assert_eq!(rec.codes.lock().unwrap().len(), 1);
+        assert_eq!(rec.events.lock().unwrap().len(), shown + 1);
+    }
+
+    #[test]
+    fn a_start_overtaken_by_its_end_is_journaled_only() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let t = now_ms();
+        for (event, offset) in [("UserPromptSubmit", 0), ("SessionEnd", 10), ("SessionStart", 20)] {
+            dispatch_hook(&live, serde_json::json!({"agent":"codex", "session_id":"x", "hook_event_name":event,
+                "source":"fork", "cwd":"C:/Projects"}), t + offset);
+        }
+        live.tick_faces(t + 60_000);
+        assert!(live.graph().sessions.is_empty());
+        assert!(live.faces().sessions.is_empty());
+        assert!(live.lock().deferred_starts.is_empty());
+        assert!(rec.events.lock().unwrap().iter().all(|e| e.kind != MemEventKind::SessionStart));
+        assert_eq!(live.lock().journal.events().iter().filter(|e| e.kind == MemEventKind::SessionStart).count(), 1);
+    }
+
+    #[test]
+    fn a_fork_start_waiting_for_the_worker_is_not_revealed_by_the_ticker() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        let hook = |event: &str| serde_json::json!({"agent": "codex", "session_id": "x",
+            "hook_event_name": event, "source": "fork", "cwd": "C:/Projects"});
+        dispatch_hook(&live, hook("UserPromptSubmit"), now_ms());
+        let busy = live.dispatch.lock().unwrap();
+        post_hook(port, &hook("SessionStart"));
+        let ticker = { let l = live.clone(); std::thread::spawn(move || l.tick_faces(now_ms() + 2_500)) };
+        std::thread::sleep(Duration::from_millis(50));
+        drop(busy);
+        assert!(!ticker.join().unwrap());
+        eventually("worker", || live.queued.load(Ordering::SeqCst) == 0);
+        assert!(!live.tick_faces(now_ms() + 2_500));
+        assert!(live.faces().sessions.is_empty());
+        // The ticker works again once nothing waits.
+        assert!(live.tick_faces(now_ms() + 16_000));
+        assert_eq!(live.faces().sessions.len(), 1);
+        // While a hook waits, no deadline is judged.
+        live.queued.fetch_add(1, Ordering::SeqCst);
+        assert!(!live.tick_faces(now_ms() + 400_000));
+        live.queued.fetch_sub(1, Ordering::SeqCst);
+        assert!(live.tick_faces(now_ms() + 400_000));
+    }
+
+    /// A transcript whose last line never gets old.
+    fn future_transcript(id: &str) -> String {
+        serde_json::json!({"type": "custom-title", "customTitle": "t", "sessionId": id,
+            "timestamp": "2099-01-01T00:00:00.000Z"}).to_string() + "\n"
+    }
+
+    #[test]
+    fn catch_up_does_not_bring_back_an_ended_session() {
+        let (_tmp, paths) = setup();
+        let dir = paths.projects.join("C--Projects");
+        let ts = now_ms();
+        for id in ["gone", "alive"] {
+            std::fs::write(dir.join(format!("{id}.jsonl")), future_transcript(id)).unwrap();
+        }
+        let (live, _rec) = new_live(paths);
+        for (id, event) in [("gone", "SessionStart"), ("gone", "SessionEnd"), ("alive", "SessionStart")] {
+            dispatch_hook(&live, serde_json::json!({"session_id": id, "hook_event_name": event,
+                "source": "startup", "cwd": "C:/Projects"}), ts);
+        }
+        live.backfill_now();
+        assert_eq!(live.graph().sessions, vec!["alive"]);
+    }
+
+    #[test]
+    fn resuming_a_pending_fork_keeps_other_faces_and_emits_only_the_resume() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let t = now_ms();
+        let start = |agent: &str, id: &str, source: &str, offset| {
+            dispatch_hook(&live, serde_json::json!({"agent":agent,"session_id":id,
+                "hook_event_name":"SessionStart","source":source,"cwd":"C:/Projects"}), t + offset);
+        };
+        start("claude", "same", "fork", 0);
+        start("codex", "other", "startup", 1);
+        start("codex", "same", "fork", 2);
+        assert_eq!(live.graph().sessions, vec!["codex:other", "same"]);
+        assert_eq!(live.faces().sessions.len(), 2);
+        start("codex", "same", "resume", 3);
+        assert_eq!(live.graph().sessions, vec!["codex:other", "codex:same", "same"]);
+        assert_eq!(live.faces().sessions.len(), 3);
+        let events = rec.events.lock().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2].detail.as_deref(), Some("resume"));
+    }
+
+    #[test]
+    fn fork_tool_promotes_and_code_dto_keeps_identity_without_command_text() {
+        let (_tmp, paths) = setup();
+        let root = paths.projects.clone();
+        let (live, rec) = new_live(paths);
+        live.code.replace(vec![root]);
+        let t = now_ms();
+        dispatch_hook(&live, serde_json::json!({"agent":"codex","session_id":"x",
+            "hook_event_name":"SessionStart","source":"fork"}), t);
+        for tool in ["Bash", "PowerShell", "apply_patch", "Read", "NotebookRead", "Grep"] {
+            dispatch_hook(&live, serde_json::json!({"agent":"codex","session_id":"x",
+                "hook_event_name":"PreToolUse","tool_name":tool,"tool_use_id":"opaque-call",
+                "cwd":"C:/Projects","tool_input":{"command":"private-marker"},
+                "detail":"private-marker","command":"private-marker"}), t + 1);
+        }
+        assert_eq!(live.graph().sessions, vec!["codex:x"]);
+        assert_eq!(live.faces().sessions.len(), 1);
+        assert_eq!(rec.events.lock().unwrap().len(), 1);
+        let codes = rec.codes.lock().unwrap();
+        assert_eq!(codes.len(), 6);
+        for (c, kind) in codes.iter().zip(["bash", "bash", "write", "read", "read", "read"]) {
+            let dto = serde_json::to_value(c).unwrap();
+            assert_eq!(dto["toolUseId"], "opaque-call");
+            assert_eq!(dto["session"], "codex:x");
+            assert_eq!(dto["kind"], kind);
+            assert!(!dto.to_string().contains("private-marker"));
+            assert_eq!(c.file.as_deref(), (c.tool.as_deref() == Some("Grep")).then_some("C:/Projects"));
+        }
+    }
+
+    #[test]
+    fn session_key_survives_fanout_and_folderless_label_uses_tail() {
+        let (_tmp, paths) = setup();
+        let projects = paths.projects.clone();
+        let (live, rec) = new_live(paths);
+        live.code.replace(vec![projects.clone()]);
+        let id = "01234567-abcd-98765432";
+        for agent in ["claude", "codex"] {
+            let key = if agent == "codex" { format!("codex:{id}") } else { id.to_owned() };
+            let mut start = serde_json::json!({"hook_event_name":"SessionStart","agent":agent,"session_id":id});
+            scope_session(&mut start);
+            live.on_hook_faces(&start, now_ms());
+            live.push_events(vec![classify_hook(&start).unwrap()]);
+            let faces = live.faces();
+            let face = faces.sessions.iter().find(|f| f.id == key).unwrap();
+            assert_eq!(face.name, "Session 98765432");
+            assert_eq!(rec.events.lock().unwrap().last().unwrap().session.as_deref(), Some(key.as_str()));
+            assert!(live.graph().sessions.contains(&key));
+
+            let mut edit = serde_json::json!({"hook_event_name":"PreToolUse","agent":agent,
+                "session_id":id,"tool_name":"Edit","cwd":"C:\\Projects","file":format!("{agent}.rs")});
+            scope_session(&mut edit);
+            live.on_hook_faces(&edit, now_ms());
+            live.on_brain(&brain_message_from_hook(&edit, now_ms()).unwrap(), &projects);
+            assert_eq!(rec.codes.lock().unwrap().last().unwrap().session.as_deref(), Some(key.as_str()));
+            assert_eq!(live.tools.touched(&key).unwrap().1, vec![PathBuf::from(format!("{agent}.rs"))]);
+        }
+        assert_eq!(live.graph().sessions.len(), 2);
+    }
+
+    #[test]
+    fn codex_is_separate_and_does_not_recall_claude_index() {
+        let (_tmp, paths) = setup();
+        let index = paths.projects.join("C--Projects").join("memory").join("MEMORY.md");
+        std::fs::write(&index, "test").unwrap();
+        let (live, rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        let body = br#"{"hook_event_name":"SessionStart","agent":"codex","session_id":"abcdefgh-A","cwd":"C:\\Projects"}"#;
+        assert!(raw_post(port, "POST /hook", body).starts_with("HTTP/1.1 204"));
+        eventually("codex", || !rec.events.lock().unwrap().is_empty());
+        assert_eq!(live.graph().sessions, vec!["codex:abcdefgh-A".to_string()]);
+        assert!(!live.lock().journal.events().iter().any(|e| e.kind == MemEventKind::Recall));
+    }
+
+    #[test]
     fn session_start_recalls_project_index_and_tracks_session() {
         let (_tmp, paths) = setup();
         let index = paths.projects.join("C--Projects").join("memory").join("MEMORY.md");
@@ -1931,7 +2997,7 @@ mod tests {
     }
 
     #[test]
-    fn full_and_short_session_ids_make_one_satellite() {
+    fn full_session_id_tracks_one_satellite_across_sources() {
         let (_tmp, paths) = setup();
         let file = paths.projects.join("C--Projects").join("memory").join("alpha.md");
         std::fs::write(&file, MEM).unwrap();
@@ -1943,9 +3009,9 @@ mod tests {
         };
         live.push_events(vec![hook("SessionStart")]);
         let recall = serde_json::json!({"type": "read", "phase": "pre", "file": file.to_string_lossy(),
-            "session": "0123abcd", "timestamp": now_ms(), "tuid": "toolu_r"});
+            "session": full, "timestamp": now_ms(), "tuid": "toolu_r"});
         live.push_events(vec![classify_brain(&recall, &projects).unwrap()]);
-        assert_eq!(live.graph().sessions, vec!["0123abcd".to_string()], "one satellite");
+        assert_eq!(live.graph().sessions, vec![full.to_string()], "one satellite");
         live.push_events(vec![hook("SessionEnd")]);
         assert!(live.graph().sessions.is_empty(), "then none");
     }

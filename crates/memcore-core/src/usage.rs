@@ -1,6 +1,5 @@
 //! Usage history of one memory file, from the event journal.
 use crate::events::{norm_path, MemEvent, MemEventKind};
-use crate::sessions::short_id;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -45,7 +44,7 @@ pub fn history(events: &[MemEvent], path: &str, limit: usize) -> UsageHistory {
                 MemEventKind::Write | MemEventKind::Create => UsageKind::Write,
                 _ => return None,
             };
-            Some(UsageEntry { kind, session: e.session.as_deref().map(|s| short_id(s).to_string()), ts_ms: e.ts_ms })
+            Some(UsageEntry { kind, session: e.session.clone(), ts_ms: e.ts_ms })
         })
         .collect();
     all.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));

@@ -235,7 +235,7 @@ fn a_boundary_carries_its_trigger_and_the_model_before_it() {
 
 #[test]
 fn session_ids_are_restricted() {
-    assert!(is_session_id("0f6e6751-7181-4815-9978-f228f2c56392"));
+    assert!(is_session_id("22222222-3333-4444-8555-666666666666"));
     assert!(!is_session_id(""));
     assert!(!is_session_id("../x"));
     assert!(!is_session_id("a/b"));

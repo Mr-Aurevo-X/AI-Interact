@@ -76,7 +76,7 @@ export function createFacesView(box, api) {
     label.textContent = sel ? `Preview: ${sel.name}` : 'Preview: default face';
 
     const list = node('div', 'fv-rows');
-    if (!rows.length) list.append(node('p', 'mc-hint', 'No project folder yet. Folders appear here while a Claude Code session runs in them.'));
+    if (!rows.length) list.append(node('p', 'mc-hint', 'No project folder yet. Folders appear here while a session runs in them.'));
     for (const r of rows) {
       const key = normFolder(r.folder);
       const row = node('div', 'fv-row' + (key === selected ? ' is-selected' : '') + (r.active ? '' : ' is-idle'));

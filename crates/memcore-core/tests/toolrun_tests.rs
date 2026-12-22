@@ -54,8 +54,8 @@ fn stop_ends_a_long_process_quickly() {
     let def = ToolDef {
         id: "p".into(),
         name: "p".into(),
-        command: "cmd".into(),
-        args: vec!["/c".into(), "ping".into(), "-n".into(), "30".into(), "127.0.0.1".into()],
+        command: "powershell.exe".into(),
+        args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "Start-Sleep -Seconds 30".into()],
         format: Format::Raw,
         timeout_secs: 120,
         ..ToolDef::default()

@@ -1,7 +1,7 @@
 // Pure reading of the project folder tree (no three.js or DOM), tested by tests/js/tree-layout.test.mjs.
 // The graph carries `folders` (depth-first nodes: { label, path, parent (-1 at the top), depth, project }) and every
 // project ({ slug, label, count, path, sessions, lastSession, aliases, node, usage }) in the same order. The styles
-// group projects by the level-1 folder under the main root ("Dev" -> its workspaces, Triade...), sub-group them
+// group projects by the level-1 folder under the main root ("Dev" -> its workspaces, Tracker...), sub-group them
 // by level 2 (01_Hubs, 03_Standalones...); projects outside the main root form one "Outside" group, sub-grouped by
 // their first folder (Desktop, a drive folder); the temporary session folders are a group of their own.
 

@@ -1,5 +1,6 @@
 // Faces as a control post: pure helpers (no DOM). Card contents, wait timer, context warning, new-wait detection.
 import { formatTokens } from '../engine/context-meter.js';
+import { agentOf, rawId } from '../session-key.js';
 
 export const WARN_AT = 0.8;    // auto-compaction is near
 export const CRIT_AT = 0.9;    // Claude Code compacts around 92 %
@@ -42,8 +43,10 @@ export function cardModel(s, ctx, now) {
     subagents: s.subagents ?? 0,
     waiting: s.state === 'wait' ? waitLabel(s.sinceMs, now) : null,
     context: contextLine(ctx),
+    showContext: agentOf(s.id) === 'claude' || contextLine(ctx) != null,   // other agents: only a real reading
     warning: ctxWarning(ctx),
-    sessionId: s.id,
+    sessionId: s.id,          // full key, for the backend
+    copyId: rawId(s.id),      // the agent's own id, for the user
   };
 }
 

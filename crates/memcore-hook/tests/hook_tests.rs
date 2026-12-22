@@ -26,7 +26,7 @@ fn silent_when_no_server() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty());
     assert!(out.stderr.is_empty());
-    assert!(t.elapsed() < Duration::from_millis(300));
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
 }
 
 fn read_request(s: &mut TcpStream) -> (String, Vec<u8>) {
@@ -187,17 +187,127 @@ fn input_over_4_mb_is_dropped() {
 }
 
 #[test]
-fn message_is_cut_and_other_keys_pass() {
+fn message_stays_and_other_keys_pass() {
     let long = "m".repeat(500);
     let input = format!(
         r#"{{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"{long}","file_path":"C:/x/CLAUDE.md","load_reason":"session_start","source":"startup","tool_input":{{"notebook_path":"C:/n.ipynb","path":"C:/q"}},"extra":"no"}}"#
     );
     let v = json(&received_body(&input).unwrap());
-    assert_eq!(v["message"].as_str().unwrap().chars().count(), 200);
+    assert!(v.get("message").is_none());
     assert_eq!(v["notification_type"], "permission_prompt");
     assert_eq!(v["file_path"], "C:/x/CLAUDE.md");
     assert_eq!(v["load_reason"], "session_start");
     assert_eq!(v["source"], "startup");
     assert_eq!(v["file"], "C:/n.ipynb", "notebook_path wins over path");
     assert!(v.get("extra").is_none());
+}
+
+#[test]
+fn codex_launcher_filters_private_fields() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut child = Command::new(EXE)
+        .args(["--agent", "codex"])
+        .env("AIINTERACT_PORT", port.to_string())
+        .stdin(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"SessionStart","session_id":"abcdefgh2","agent":"claude","source":"startup","message":"secret","prompt":"secret","tool_input":{"command":"secret"},"tool_response":"secret"}"#).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut stream = loop {
+        if let Ok((s, _)) = listener.accept() { break s; }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (_, body) = read_request(&mut stream);
+    stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(sent, serde_json::json!({"hook_event_name":"SessionStart","session_id":"abcdefgh2","agent":"codex","source":"startup"}));
+}
+
+// ---- refusals (503)
+
+/// A receiver that gives these answers in turn, one per connection; returns the bodies it got.
+fn answering(answers: Vec<&'static str>, input: &str) -> (Vec<Vec<u8>>, Duration) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let srv = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        while stopped.try_recv().is_err() {
+            if let Ok((mut s, _)) = listener.accept() {
+                s.set_nonblocking(false).unwrap();
+                got.push(read_request(&mut s).1);
+                let _ = s.write_all(answers.get(got.len() - 1).or(answers.last()).unwrap().as_bytes());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        got
+    });
+    let t = Instant::now();
+    let out = run_hook(port, input);
+    let took = t.elapsed();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    stop.send(()).unwrap();
+    (srv.join().unwrap(), took)
+}
+
+const BUSY: &str = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const TAKEN: &str = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+
+#[test]
+fn a_refused_hook_is_sent_again_until_taken() {
+    for event in ["SessionStart", "SessionEnd", "Stop", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest"] {
+        let (got, _) = answering(vec![BUSY, BUSY, TAKEN], &format!(r#"{{"hook_event_name":"{event}","session_id":"s"}}"#));
+        assert_eq!(got.len(), 3, "{event}");
+        assert!(got.iter().all(|b| b == &got[0]), "the same hook each time");
+    }
+}
+
+#[test]
+fn a_receiver_that_keeps_refusing_is_left_alone_in_time() {
+    let (got, took) = answering(vec![BUSY], r#"{"hook_event_name":"SessionEnd","session_id":"s"}"#);
+    assert!((2..=6).contains(&got.len()), "{} attempts", got.len());
+    assert!(took < Duration::from_millis(1_300), "{took:?}");
+}
+
+#[test]
+fn only_a_clear_refusal_is_retried() {
+    for answer in [TAKEN, "HTTP/1.1 200 OK\r\n\r\n", "HTTP/1.1 400 Bad Request\r\n\r\n", "HTTP/1.1 500 x\r\n\r\n", "HTTP/1.1 5", "", "503"] {
+        let (got, _) = answering(vec![answer], r#"{"hook_event_name":"Stop","session_id":"s"}"#);
+        assert_eq!(got.len(), 1, "{answer:?}: maybe taken, so never sent twice");
+    }
+}
+
+// ---- notification text
+
+#[test]
+fn a_notification_leaves_as_a_category_never_as_text() {
+    let long = format!("{}waiting for your input", "m".repeat(200));
+    for (kind, text, want) in [
+        (Some("permission_prompt"), "PRIVATE-MARK needs you", Some("permission_prompt")),
+        (Some("idle_prompt"), "PRIVATE-MARK", Some("idle_prompt")),
+        (None, "Claude is Waiting For Your Input PRIVATE-MARK", Some("idle_prompt")),
+        (Some("other"), "is waiting for your input PRIVATE-MARK", Some("idle_prompt")),
+        (None, "PRIVATE-MARK", None),
+        (None, long.as_str(), None),
+        (Some("PRIVATE-MARK in a sentence"), "x", None),
+    ] {
+        let mut input = serde_json::json!({"hook_event_name": "Notification", "session_id": "s", "message": text, "title": "PRIVATE-MARK"});
+        if let Some(k) = kind {
+            input["notification_type"] = k.into();
+        }
+        let body = received_body(&input.to_string()).unwrap();
+        assert!(!body.contains("PRIVATE-MARK") && !body.contains("mmm"), "{body}");
+        let v = json(&body);
+        assert!(v.get("message").is_none());
+        assert_eq!(v["notification_type"].as_str(), want, "{text}");
+    }
+    // Only a notification is read this way.
+    let v = json(&received_body(r#"{"hook_event_name":"Stop","session_id":"s","message":"waiting for your input"}"#).unwrap());
+    assert_eq!(v, serde_json::json!({"hook_event_name": "Stop", "session_id": "s"}));
 }

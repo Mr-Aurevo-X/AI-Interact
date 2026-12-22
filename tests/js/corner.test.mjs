@@ -18,11 +18,11 @@ test('keeps the given order and flags urgent', () => {
 
 test('same_folder_sessions_get_distinct_names', () => {
   const m = cornerModel([
-    S({ id: 'a1b2c3d4-0000', folder: 'D:\\Q', name: 'Q' }),
-    S({ id: 'ffee0011-0000', folder: 'd:/q/', name: 'Q' }),
+    S({ id: '0000-a1b2c3d4', folder: 'D:\\Q', name: 'Q' }),
+    S({ id: '0000-ffee0011', folder: 'd:/q/', name: 'Q' }),
     S({ id: 'zz990000', folder: 'D:\\Other', name: 'Other' }),
   ], { defaultFace: 'blob', faces: {} });
-  assert.deepEqual(m.map((e) => e.name), ['Q · a1b2', 'Q · ffee', 'Other']);
+  assert.deepEqual(m.map((e) => e.name), ['Q · c3d4', 'Q · 0011', 'Other']);
 });
 
 test('empty list shows one sleeping default face', () => {

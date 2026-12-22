@@ -466,7 +466,7 @@ fn build_tray(app: &AppHandle, click_through: bool, autostart: bool, corner_mode
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 let app = tray.app_handle();
                 let mode = current_mode(app);
-                // Spec §6.3: the icon makes the compact window clickable again.
+                // The icon makes the compact window clickable again.
                 if mode == Mode::Compact && live(app).lock().settings.click_through {
                     set_click_through(app, false);
                 }

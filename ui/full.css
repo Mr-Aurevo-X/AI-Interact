@@ -337,6 +337,7 @@ button, input { font: inherit; color: inherit; }
 .mc-recap-head { display: flex; align-items: center; gap: .5rem; }
 .mc-recap-head b { flex: 1; font-size: .85rem; }
 .mc-recap p { margin: .25rem 0 0; font-size: .82rem; color: #c9d3e2; }
+.mc-recap .mc-recap-note { font-size: .74rem; color: var(--muted); }
 .mc-recap-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: .1rem .3rem; border-radius: 6px; }
 .mc-recap-x:hover { color: var(--text); background: rgba(255, 255, 255, .08); }
 @keyframes mc-rise { from { transform: translate(-50%, 10px); } }
@@ -432,6 +433,7 @@ button, input { font: inherit; color: inherit; }
 .mc-stext { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; line-height: 1.15; }
 .mc-stext b { font-size: .78rem; font-weight: 600; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-stext small { font-size: .66rem; color: var(--muted); }
+.mc-sline { display: flex; align-items: center; gap: .35rem; margin-top: 1px; }
 .mc-schip[data-state="wait"] small, .mc-schip[data-state="error"] small { color: var(--orange); }
 
 /* ---- Zen: only the visual */

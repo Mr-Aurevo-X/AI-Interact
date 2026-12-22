@@ -119,6 +119,8 @@ pub struct TreeDiffDto {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeEventDto {
+    /// Opaque call identity for in-memory deduplication, independent of the tree node.
+    pub tool_use_id: Option<String>,
     pub id: Option<String>,
     /// `read`, `write`, `bash` or `think`.
     pub kind: String,
@@ -129,7 +131,7 @@ pub struct CodeEventDto {
     /// File as the brain sent it (absolute path), for the live action stream.
     #[serde(default)]
     pub file: Option<String>,
-    /// Command, pattern or description, cut to 160 characters.
+    /// Short action description. Shell commands never carry detail.
     #[serde(default)]
     pub detail: Option<String>,
     /// Slug of the project the file belongs to (the deepest project folder holding it), when known.
@@ -603,13 +605,21 @@ pub mod api {
 
     pub fn hooks_status(live: &Live) -> Result<HookState, String> {
         let paths = live.lock().paths.clone();
-        hooks::hooks_status(&paths.settings, &stable_hook_exe(&paths.data)).map_err(|e| e.to_string())
+        let stable = stable_hook_exe(&paths.data);
+        let state = hooks::hooks_status(&paths.settings, &stable).map_err(|e| e.to_string())?;
+        Ok(if state == HookState::Installed && relay_differs(&paths.hook_exe, &stable) { HookState::Stale } else { state })
+    }
+
+    /// The relay shipped with this app is not the one the hooks run: the app was rebuilt since. False without a
+    /// shipped relay, which a repair would need.
+    fn relay_differs(shipped: &Path, stable: &Path) -> bool {
+        std::fs::read(shipped).is_ok_and(|new| std::fs::read(stable).map_or(true, |old| old != new))
     }
 
     pub fn hooks_info(live: &Live) -> Result<HooksInfoDto, String> {
         let paths = live.lock().paths.clone();
         Ok(HooksInfoDto {
-            state: hooks::hooks_status(&paths.settings, &stable_hook_exe(&paths.data)).map_err(|e| e.to_string())?,
+            state: hooks_status(live)?,
             settings: id_of(&paths.settings),
             backups: id_of(&paths.backups()),
         })
@@ -1895,15 +1905,19 @@ mod tests {
         assert_eq!(std::fs::read(&stable).unwrap(), b"relay v1");
         assert!(!stable.with_file_name(format!("{}.tmp", crate::live::HOOK_EXE_NAME)).exists());
 
-        // A newer relay overwrites the stable copy.
+        // A newer relay (the app was rebuilt) asks for a repair, which overwrites the stable copy.
         std::fs::write(&paths.hook_exe, b"relay v2").unwrap();
+        assert_eq!(api::hooks_status(&live).unwrap(), HookState::Stale);
+        assert_eq!(api::hooks_info(&live).unwrap().state, HookState::Stale);
         api::hooks_install(&live).unwrap();
         assert_eq!(std::fs::read(&stable).unwrap(), b"relay v2");
+        assert_eq!(api::hooks_status(&live).unwrap(), HookState::Installed);
         assert!(!stable.with_file_name(format!("{}.tmp", crate::live::HOOK_EXE_NAME)).exists());
 
         // A failed copy returns the error and changes nothing.
         let before = std::fs::read_to_string(&paths.settings).unwrap();
         std::fs::remove_file(&paths.hook_exe).unwrap();
+        assert_eq!(api::hooks_status(&live).unwrap(), HookState::Installed, "no relay to repair with");
         assert!(api::hooks_install(&live).is_err());
         assert_eq!(std::fs::read_to_string(&paths.settings).unwrap(), before);
         drop(tmp);

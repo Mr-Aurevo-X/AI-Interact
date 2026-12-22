@@ -15,6 +15,8 @@ const TIMEOUT: Duration = Duration::from_millis(800);
 /// Budget for the loopback TCP connect alone: a listening local server accepts in under 1 ms,
 /// while a refused connect is retried by Windows for the whole timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
+/// First pause after a refusal; each next one is twice as long, all within `TIMEOUT`.
+const RETRY_PAUSE: Duration = Duration::from_millis(50);
 /// A stdin larger than this is dropped: nothing is sent.
 const MAX_INPUT: usize = 4 * 1024 * 1024;
 
@@ -30,9 +32,25 @@ fn remaining(deadline: Instant) -> Option<Duration> {
     if d.is_zero() { None } else { Some(d) }
 }
 
-fn post(port: u16, body: &[u8]) -> std::io::Result<()> {
-    let timed_out = || std::io::Error::from(std::io::ErrorKind::TimedOut);
+/// Sends the hook, and again only while the receiver answers 503, which it does before keeping anything. Any
+/// other outcome (no answer, a cut one, another status) may mean that the hook was taken: it is never sent twice.
+fn post(port: u16, body: &[u8]) {
     let deadline = Instant::now() + TIMEOUT;
+    let mut pause = RETRY_PAUSE;
+    while let Ok(true) = refused(port, body, deadline) {
+        // Relays refused together do not all come back at the same time.
+        let wait = pause + Duration::from_millis(u64::from(std::process::id() / 4 % 40));
+        if remaining(deadline).is_none_or(|left| left <= wait) {
+            return;
+        }
+        std::thread::sleep(wait);
+        pause *= 2;
+    }
+}
+
+/// One attempt: true when the receiver clearly refused the hook.
+fn refused(port: u16, body: &[u8], deadline: Instant) -> std::io::Result<bool> {
+    let timed_out = || std::io::Error::from(std::io::ErrorKind::TimedOut);
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut s = TcpStream::connect_timeout(
         &addr,
@@ -48,9 +66,9 @@ fn post(port: u16, body: &[u8]) -> std::io::Result<()> {
     s.flush()?;
     // Wait for the acknowledgement, within the remaining time budget.
     s.set_read_timeout(Some(remaining(deadline).ok_or_else(timed_out)?))?;
-    let mut sink = [0u8; 256];
-    let _ = s.read(&mut sink);
-    Ok(())
+    let mut status = [0u8; 12];
+    s.read_exact(&mut status)?;
+    Ok(&status[..7] == b"HTTP/1." && &status[8..] == b" 503")
 }
 
 /// Reads stdin on a thread; returns what was read once TIMEOUT elapses, even if stdin is never
@@ -94,7 +112,22 @@ fn read_stdin_bounded() -> Option<Vec<u8>> {
 fn run() {
     let Some(raw) = read_stdin_bounded() else { return };
     if let Some(body) = filter(&raw) {
-        let _ = post(port(), &body);
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|a| a == "--agent") {
+            match args.get(1).and_then(|a| a.to_str()) {
+                Some("codex") => {
+                    let Ok(mut event) = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) else { return };
+                    event.insert("agent".into(), "codex".into());
+                    if let Ok(bytes) = serde_json::to_vec(&event) {
+                        post(port(), &bytes);
+                    }
+                    return;
+                }
+                Some("claude") => {}
+                _ => return,
+            }
+        }
+        post(port(), &body);
     }
 }
 

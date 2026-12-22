@@ -27,6 +27,7 @@ import { OutputPass } from '../vendor/three/addons/postprocessing/OutputPass.js'
 import { ShaderPass } from '../vendor/three/addons/postprocessing/ShaderPass.js';
 import { easeInOut } from './nav-math.js';
 import { DEFAULT_PALETTE, colorOf, hrand, glowTexture } from './engine.js';
+import { agentColor, agentLabel, agentOf, sessionKey } from '../session-key.js';
 import { layoutBrainTree, BRAIN_HUB, STEM, STEM_TOP } from './brain-layout.js';
 import { skeleton, projectAnchor, cordPoints, tailEnd, createSlotAllocator, MAX_PROJECTS } from './spine-layout.js';
 import { memoryRuns } from './hippo-layout.js';
@@ -108,7 +109,6 @@ const DitherShader = {
 
 const baseName = (p) => String(p ?? '').split(/[\\/]/).filter(Boolean).pop() || String(p ?? '');
 const stem = (p) => baseName(p).replace(/\.md$/i, '');
-const sessionKey = (s) => (s ? String(s).slice(0, 8) : null);
 /** Claude Code project slug of a folder: every non-alphanumeric character becomes "-". */
 const slugOfCwd = (p) => String(p ?? '').replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
 const V = (p) => new THREE.Vector3(p.x, p.y, p.z);
@@ -245,21 +245,27 @@ export function createOverview(canvas, opts = {}) {
     const hPx = H * renderer.getPixelRatio(); body.setViewport(hPx); brain.setViewport?.(hPx);
     const square = style === 'circuit' ? 1 : 0;         // circuit: code nodes square pads; memories stars (beadShape 2)
     beadMat.uniforms.uSquare.value = body.beadShape ?? square; nodeMat.uniforms.uSquare.value = square;
-    body.setContext?.(ctxMeter.current(), false);
+    body.setContext?.(ctxState(), false);
     const cap = brain.glowCap ?? null;                  // looks without it (Neural) render exactly as before
     glowCap.enabled = !!cap; if (cap) { glowCap.uniforms.uCap.value = cap.cap ?? 1; glowCap.uniforms.uKnee.value = cap.knee ?? 0.7; }
   }
   // context window (context-meter.js): exact readings from `mem://context`, else the estimate; shown by the looks
   // that have a context gauge (body.setContext)
-  const ctxMeter = createContextMeter();
-  function contextNote(r) { if (r) body.setContext?.(ctxMeter.current(), !!r.compacted); }
+  const ctxMeter = createContextMeter({ estimates: (s) => !s || agentOf(s) === 'claude' });
+  /** What the gauge shows: whose context it is when another agent is live too, nothing when only those are. */
+  function ctxState() {
+    const c = ctxMeter.current(), others = [...sats.keys()].some((id) => agentOf(id) !== 'claude');
+    if (!c) return others ? { hidden: true, fill: 0, certain: false } : null;
+    return others && c.session ? { ...c, agent: agentLabel(c.session) } : c;
+  }
+  function contextNote(r) { if (!r) return; const s = ctxState(); body.setContext?.(s, !!r.compacted && !s?.hidden); }
   /** Explicit context fill (0..1) of a session (demo); replaces the estimate. */
   function setContext(fill, session = null) { if (destroyed) return false; contextNote(ctxMeter.set(sessionKey(session), fill, performance.now())); markActive(); return true; }
   /** `mem://context`: { session, tokens, limit } exact reading, or { session, compact: true } real compaction. */
   function contextReading(c = {}) {
     if (destroyed || !c) return false;
-    const sk8 = sessionKey(c.session), now = performance.now();
-    const r = c.compact ? ctxMeter.compact(sk8, now) : ctxMeter.exact(sk8, c.tokens, c.limit, now, c.limit_source);
+    const skey = sessionKey(c.session), now = performance.now();
+    const r = c.compact ? ctxMeter.compact(skey, now) : ctxMeter.exact(skey, c.tokens, c.limit, now, c.limit_source);
     if (!r) return false;
     contextNote(r); markActive();
     return true;
@@ -295,7 +301,7 @@ export function createOverview(canvas, opts = {}) {
   let sats = new Map();            // session key -> { id, sprite, dot }
   function addSat(id) {
     if (sats.has(id)) return;
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(colorOf(id)), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: new THREE.Color(agentColor(id) ?? colorOf(id)), transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
     sprite.scale.setScalar(12);
     const dot = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: 0xffffff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
     dot.scale.setScalar(4);
@@ -310,6 +316,7 @@ export function createOverview(canvas, opts = {}) {
     const want = new Set(keys);
     for (const id of [...sats.keys()]) if (!want.has(id)) removeSat(id);
     for (const id of want) addSat(id);
+    contextNote({ compacted: false });                      // another agent came or left: the gauge's label follows
     placeSatellites(clockT);
   }
   function placeSatellites(t) {
@@ -741,17 +748,17 @@ export function createOverview(canvas, opts = {}) {
   /** Same shape as `mem://event`: { kind, path, session, ts_ms, ... }. */
   function memoryEvent(e = {}) {
     if (destroyed) return false;
-    const kind = e.kind, sk8 = sessionKey(e.session);
-    if (sk8 && kind !== 'session_end' && !sats.has(sk8)) addSat(sk8);
-    if (sk8 && e.path) {                                        // which folder this session works in
+    const kind = e.kind, skey = sessionKey(e.session);
+    if (skey && kind !== 'session_end' && !sats.has(skey)) addSat(skey);
+    if (skey && e.path) {                                        // which folder this session works in
       const slug = kind === 'session_start' ? slugOfCwd(e.path) : MEM_KINDS.has(kind) ? slugOfMemoryPath(e.path) : null;
-      if (slug && projIndex.has(slug.toLowerCase())) sessProj.set(sk8, slug.toLowerCase());
+      if (slug && projIndex.has(slug.toLowerCase())) sessProj.set(skey, slug.toLowerCase());
     }
     const now = performance.now();
-    if (kind === 'session_start') contextNote(ctxMeter.start(sk8, now));
-    else if (kind === 'session_end') { ctxMeter.end(sk8); sessProj.delete(sk8); contextNote({ compacted: false }); }
-    else if (kind === 'compact' || kind === 'pre_compact') { contextNote(ctxMeter.compact(sk8, now)); markActive(); return true; }
-    else if (MEM_KINDS.has(kind) || kind === 'claude_md_load') contextNote(ctxMeter.add(sk8, kind === 'write' ? 'mem_write' : kind, now));
+    if (kind === 'session_start') contextNote(ctxMeter.start(skey, now));
+    else if (kind === 'session_end') { ctxMeter.end(skey); sessProj.delete(skey); if (skey) removeSat(skey); contextNote({ compacted: false }); }
+    else if (kind === 'compact' || kind === 'pre_compact') { contextNote(ctxMeter.compact(skey, now)); markActive(); return true; }
+    else if (MEM_KINDS.has(kind) || (kind === 'claude_md_load' && skey)) contextNote(ctxMeter.add(skey, kind === 'write' ? 'mem_write' : kind, now));
     if (MEM_KINDS.has(kind)) {
       const route = routeMemoryPath(kind, e.path, {
         hasBead: (k) => beadByNorm.has(k), indexSlug: (k) => indexByNorm.get(k)?.slug, hasVertebra: (slug) => projIndex.has(slug.toLowerCase()),
@@ -772,7 +779,7 @@ export function createOverview(canvas, opts = {}) {
       if (P) bodyPulse(P, C.violet); else { kick(0.3); if (!isPaused()) markActive(); }
       return !!P;
     }
-    if (kind === 'session_end') { if (sk8) removeSat(sk8); requestRender(); return true; }
+    if (kind === 'session_end') { requestRender(); return true; }
     return false;
   }
 

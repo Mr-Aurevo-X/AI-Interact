@@ -19,13 +19,61 @@ fn one(f: &Faces, now: i64) -> FaceSession {
 }
 
 #[test]
+fn fork_visibility_is_scoped_and_one_way() {
+    for (id, source) in [
+        ("s", "fork"), ("codex:s", "startup"), ("codex:s", "resume"),
+        ("codex:s", "compact"), ("codex:s", "other"), ("codex:s", ""),
+    ] {
+        let mut f = Faces::default();
+        let mut start = ev("SessionStart", id);
+        if !source.is_empty() {
+            start["source"] = json!(source);
+        }
+        assert!(f.on_hook(&start, 0));
+        start["source"] = json!("fork");
+        f.on_hook(&start, 1);
+        assert_eq!(one(&f, 1).id, id);
+    }
+}
+
+#[test]
+fn fork_promotes_on_activity_or_deadline_and_can_end_silently() {
+    let id = "codex:s";
+    let mut start = ev("SessionStart", id);
+    start["source"] = json!("fork");
+    for event in ["SessionEnd", "tick", "UserPromptSubmit", "PermissionRequest",
+                  "PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart"] {
+        let mut f = Faces::default();
+        assert!(!f.on_hook(&start, 0));
+        assert!(!f.on_hook(&ev("UserPromptSubmit", id), 100));
+        assert!(!f.on_hook(&ev("Stop", id), 200));
+        assert!(!f.tick(14_999));
+        assert!(f.snapshot(14_999).is_empty());
+        if event == "SessionEnd" {
+            assert!(!f.on_hook(&ev(event, id), 14_999));
+            assert!(!f.tick(15_000));
+            assert!(f.snapshot(15_000).is_empty());
+            continue;
+        }
+        if event == "tick" {
+            assert!(f.tick(15_000));
+        } else {
+            let mut v = ev(event, id);
+            v["source"] = json!("resume");
+            assert!(f.on_hook(&v, 14_999), "{event}");
+        }
+        assert_eq!(one(&f, 15_000).id, id);
+        assert!(f.on_hook(&tool("PreToolUse", id, "apply_patch", None), 16_000));
+        assert_eq!(one(&f, 16_000).state, FaceState::Write);
+    }
+}
+
+#[test]
 fn each_hook_maps_to_its_state() {
     let mut idle_prompt = ev("Notification", "s");
     idle_prompt["notification_type"] = json!("idle_prompt");
-    let mut waiting_input = ev("Notification", "s");
-    waiting_input["message"] = json!("Claude is Waiting For Your Input");
     let mut notif = ev("Notification", "s");
-    notif["message"] = json!("Claude needs your attention");
+    notif["notification_type"] = json!("permission_prompt");
     let cases: Vec<(Value, FaceState, &str)> = vec![
         (ev("SessionStart", "s"), FaceState::Idle, ""),
         (ev("UserPromptSubmit", "s"), FaceState::Think, ""),
@@ -50,14 +98,12 @@ fn each_hook_maps_to_its_state() {
         assert_eq!(s.state, state, "{payload}");
         assert_eq!(s.detail, detail, "{payload}");
     }
-    for p in [idle_prompt, waiting_input] {
-        let mut f = Faces::default();
-        f.on_hook(&ev("UserPromptSubmit", "s"), 1000);
-        f.on_hook(&p, 2000);
-        let s = one(&f, 2000);
-        assert_eq!(s.state, FaceState::Think);
-        assert_eq!(s.last_ms, 2000);
-    }
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", "s"), 1000);
+    f.on_hook(&idle_prompt, 2000);
+    let s = one(&f, 2000);
+    assert_eq!(s.state, FaceState::Think);
+    assert_eq!(s.last_ms, 2000);
 }
 
 #[test]
@@ -76,13 +122,56 @@ fn post_tool_use_recovers_from_wait_and_error_only() {
 }
 
 #[test]
-fn folder_is_frozen_at_first_event() {
+fn folder_tracks_prompts_and_resumes_but_not_subagent_tools() {
     let mut f = Faces::default();
     f.on_hook(&ev("SessionStart", "s"), 1000);
     let mut p = ev("UserPromptSubmit", "s");
     p["cwd"] = json!("D:\\Other");
     f.on_hook(&p, 2000);
-    assert_eq!(one(&f, 2000).folder, "D:\\Code\\X");
+    assert_eq!(one(&f, 2000).folder, "D:\\Other");
+    for event in ["SubagentStart", "PreToolUse", "PostToolUse", "SubagentStop"] {
+        f.on_hook(&ev(event, "s"), 3000);
+    }
+    p["cwd"] = json!("   ");
+    f.on_hook(&p, 4000);
+    p.as_object_mut().unwrap().remove("cwd");
+    f.on_hook(&p, 5000);
+    assert_eq!(one(&f, 5000).folder, "D:\\Other");
+    f.on_hook(&ev("SessionStart", "s"), 6000);
+    assert_eq!(one(&f, 6000).folder, "D:\\Code\\X");
+}
+
+#[test]
+fn subagent_cannot_seed_a_missing_folder_and_prompt_refreshes_label() {
+    let mut f = Faces::default();
+    for event in ["SubagentStart", "PreToolUse", "SubagentStop"] {
+        f.on_hook(&ev(event, "s"), 1000);
+    }
+    assert_eq!(one(&f, 1000).folder, "");
+    let mut p = ev("UserPromptSubmit", "s");
+    p["cwd"] = json!("D:\\Code\\deploy\\RC-07");
+    f.on_hook(&p, 2000);
+    let label = |f: &Faces| memcore_core::graph::folder_label(&one(f, 3000).folder, &Default::default());
+    assert_eq!(label(&f), "RC-07");
+    p["cwd"] = json!("D:\\Code");
+    f.on_hook(&p, 3000);
+    assert_eq!(label(&f), "Code");
+}
+
+#[test]
+fn folder_change_alone_updates_the_correct_session() {
+    let mut f = Faces::default();
+    for id in ["s", "codex:s"] {
+        f.on_hook(&ev("UserPromptSubmit", id), 1000);
+    }
+    let mut p = ev("UserPromptSubmit", "codex:s");
+    p["cwd"] = json!("D:\\Other");
+    assert!(f.on_hook(&p, 1000));
+    let sessions = f.snapshot(1000);
+    assert_eq!(sessions.len(), 2);
+    for s in sessions {
+        assert_eq!(s.folder, if s.id == "codex:s" { "D:\\Other" } else { "D:\\Code\\X" });
+    }
 }
 
 #[test]
@@ -113,6 +202,123 @@ fn session_end_removes() {
     f.on_hook(&ev("SessionStart", "s"), 1000);
     assert!(f.on_hook(&ev("SessionEnd", "s"), 2000));
     assert!(f.snapshot(2000).is_empty());
+}
+
+fn from(source: &str, id: &str) -> Value {
+    let mut v = ev("SessionStart", id);
+    v["source"] = json!(source);
+    v
+}
+
+#[test]
+fn late_events_never_bring_an_ended_session_back() {
+    for id in ["s", "codex:s"] {
+        for late in ["Stop", "StopFailure", "PostToolUse", "PostToolUseFailure", "SubagentStop",
+                     "Notification", "PreCompact", "UserPromptSubmit", "PreToolUse", "PermissionRequest"] {
+            let mut f = Faces::default();
+            f.on_hook(&from("startup", id), 0);
+            f.on_hook(&from("startup", "other"), 0);
+            assert!(f.on_hook(&ev("SessionEnd", id), 1_000));
+            assert!(!f.on_hook(&ev(late, id), 1_001), "{id} {late}");
+            assert!(f.is_ended(id) && !f.is_ended("other"));
+            assert_eq!(one(&f, 1_001).id, "other", "{id} {late}");
+        }
+        // Closing events carry no activity: ignored even long after the end.
+        let mut f = Faces::default();
+        f.on_hook(&ev("SessionEnd", id), 0);
+        assert!(!f.on_hook(&ev("Stop", id), 60_000));
+        assert!(f.snapshot(60_000).is_empty());
+    }
+}
+
+#[test]
+fn an_ended_session_can_be_resumed() {
+    for id in ["s", "codex:s"] {
+        // A resume, or any start after a complete life, shows at once.
+        for source in ["resume", "startup", "clear", "compact"] {
+            let mut f = Faces::default();
+            f.on_hook(&from("startup", id), 0);
+            f.on_hook(&ev("SessionEnd", id), 1_000);
+            assert!(f.on_hook(&from(source, id), 1_001), "{id} {source}");
+            assert!(!f.is_ended(id));
+            assert!(f.on_hook(&ev("UserPromptSubmit", id), 1_002));
+            assert_eq!(one(&f, 1_002).state, FaceState::Think);
+        }
+        // Resumed without a start hook: real activity is trusted once stragglers can no longer come.
+        let mut f = Faces::default();
+        f.on_hook(&from("startup", id), 0);
+        f.on_hook(&ev("SessionEnd", id), 1_000);
+        assert!(!f.on_hook(&tool("PreToolUse", id, "Read", None), 1_000 + END_GRACE_MS - 1));
+        assert!(f.on_hook(&tool("PreToolUse", id, "Read", None), 1_000 + END_GRACE_MS));
+        assert_eq!(one(&f, 1_000 + END_GRACE_MS).state, FaceState::Read);
+    }
+}
+
+#[test]
+fn a_start_overtaken_by_its_own_end_stays_hidden() {
+    for (id, source) in [("s", "startup"), ("codex:s", "startup"), ("codex:s", "fork")] {
+        let mut f = Faces::default();
+        assert!(!f.on_hook(&ev("SessionEnd", id), 1_000));
+        assert!(!f.on_hook(&from(source, id), 1_010), "{id} {source}");
+        f.tick(60_000);
+        assert!(f.snapshot(60_000).is_empty(), "{id} {source}");
+        assert!(f.on_hook(&from("resume", id), 60_001));
+        assert_eq!(one(&f, 60_001).id, id);
+    }
+}
+
+#[test]
+fn ended_sessions_are_forgotten_after_12_h() {
+    let mut f = Faces::default();
+    f.on_hook(&ev("SessionEnd", "s"), 0);
+    f.tick(FORGET_AFTER_MS - 1);
+    assert!(f.is_ended("s"));
+    f.tick(FORGET_AFTER_MS);
+    assert!(!f.is_ended("s"));
+}
+
+#[test]
+fn a_prompt_before_its_fork_start_shows_no_face() {
+    let id = "codex:s";
+    let mut f = Faces::default();
+    assert!(!f.on_hook(&ev("UserPromptSubmit", id), 0));
+    assert!(!f.on_hook(&from("fork", id), 50));
+    assert!(!f.tick(START_WAIT_MS));
+    assert!(!f.on_hook(&ev("Stop", id), 7_000));
+    assert!(!f.on_hook(&ev("SessionEnd", id), 7_001));
+    assert!(!f.tick(60_000));
+    // Kept alive: visible 15 s after its start, or on its second prompt.
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", id), 0);
+    f.on_hook(&from("fork", id), 50);
+    assert!(!f.tick(FORK_DELAY_MS + 49));
+    assert!(f.tick(FORK_DELAY_MS + 50));
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", id), 0);
+    f.on_hook(&from("fork", id), 50);
+    assert!(f.on_hook(&ev("UserPromptSubmit", id), 100));
+    assert_eq!(one(&f, 100).id, id);
+}
+
+#[test]
+fn a_codex_session_without_a_start_shows_shortly() {
+    let id = "codex:s";
+    // Another start: at once. No start at all: after a short wait. A tool: at once.
+    let mut f = Faces::default();
+    assert!(!f.on_hook(&ev("UserPromptSubmit", id), 0));
+    assert!(f.on_hook(&from("startup", id), 50));
+    assert_eq!(one(&f, 50).id, id);
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", id), 0);
+    assert!(!f.tick(START_WAIT_MS - 1));
+    assert!(f.tick(START_WAIT_MS));
+    assert_eq!(one(&f, START_WAIT_MS).state, FaceState::Think);
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", id), 0);
+    assert!(f.on_hook(&tool("PreToolUse", id, "Bash", None), 10));
+    // Claude has no such forks: never delayed.
+    let mut f = Faces::default();
+    assert!(f.on_hook(&ev("UserPromptSubmit", "s"), 0));
 }
 
 #[test]
@@ -237,6 +443,29 @@ fn idle_notification_does_not_wait() {
     let s = one(&f, 5000);
     assert_eq!(s.state, FaceState::Done);
     assert_eq!(s.last_ms, 5000);
+}
+
+#[test]
+fn loading_rules_does_not_create_a_face() {
+    let mut f = Faces::default();
+    for id in ["provisional", "codex:provisional"] {
+        assert!(!f.on_hook(&ev("InstructionsLoaded", id), 0));
+        assert!(!f.on_hook(&ev("InstructionsLoaded", id), 10));
+    }
+    assert!(!f.tick(60_000));
+    assert!(f.snapshot(60_000).is_empty());
+    // A real session loads its rules before its start: the start shows it.
+    assert!(f.on_hook(&ev("SessionStart", "provisional"), 61_000));
+    assert_eq!(one(&f, 61_000).id, "provisional");
+}
+
+#[test]
+fn loading_rules_refreshes_a_known_face() {
+    let mut f = Faces::default();
+    f.on_hook(&ev("UserPromptSubmit", "s"), 0);
+    assert!(f.on_hook(&ev("InstructionsLoaded", "s"), 5000));
+    let s = one(&f, 5000);
+    assert_eq!((s.state, s.last_ms), (FaceState::Think, 5000));
 }
 
 #[test]

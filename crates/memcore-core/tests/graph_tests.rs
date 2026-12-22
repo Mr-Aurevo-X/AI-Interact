@@ -104,7 +104,7 @@ fn same_named_projects_get_the_parent_folder_that_tells_them_apart() {
     use memcore_core::graph::project_labels;
     let slugs: Vec<String> = [
         "D--Code-Work-Space-03-Standalones-Dashboard",
-        "D--WorkSpacePrePublic-03-Standalones-Dashboard",
+        "D--WorkSpaceDrafts-03-Standalones-Dashboard",
         "c--Users-alex-Desktop-Dashboard",
         "D--Code-Other-Tool",
     ]
@@ -112,12 +112,12 @@ fn same_named_projects_get_the_parent_folder_that_tells_them_apart() {
     .to_vec();
     let folders = |s: &str| match s {
         "D--Code-Work-Space-03-Standalones-Dashboard" => Some(r"D:\Code\Work Space\03_Standalones\Dashboard".to_string()),
-        "D--WorkSpacePrePublic-03-Standalones-Dashboard" => Some(r"D:\WorkSpacePrePublic\03_Standalones\Dashboard".to_string()),
+        "D--WorkSpaceDrafts-03-Standalones-Dashboard" => Some(r"D:\WorkSpaceDrafts\03_Standalones\Dashboard".to_string()),
         _ => None,
     };
     let l = project_labels(&slugs, &HashMap::new(), folders);
     assert_eq!(l["D--Code-Work-Space-03-Standalones-Dashboard"], "Dashboard · Work Space");
-    assert_eq!(l["D--WorkSpacePrePublic-03-Standalones-Dashboard"], "Dashboard · WorkSpacePrePublic");
+    assert_eq!(l["D--WorkSpaceDrafts-03-Standalones-Dashboard"], "Dashboard · WorkSpaceDrafts");
     assert_eq!(l["c--Users-alex-Desktop-Dashboard"], "Dashboard · Desktop", "slug fallback");
     assert_eq!(l["D--Code-Other-Tool"], "Tool", "unique names are unchanged");
     // two only: the closest parent is enough

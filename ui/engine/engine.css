@@ -25,3 +25,4 @@
 .mc-lbl.mc-scan { transform:translate(-50%,30%); font-size:10px; letter-spacing:.08em; padding:0 5px; border-color:transparent;
   background:rgba(3,8,14,.6); text-shadow:0 0 6px currentColor, 0 0 2px #000; }
 .mc-lbl.mc-ctx { transform:translate(-50%,0); font-size:10px; letter-spacing:.22em; border-color:transparent; background:rgba(3,8,14,.55); transition:none; }
+.mc-lbl.mc-ctx:empty { display:none !important; }

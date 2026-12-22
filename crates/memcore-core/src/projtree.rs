@@ -99,7 +99,7 @@ fn same_slug(name: &str, part: &str) -> bool {
     project_slug(name).eq_ignore_ascii_case(part)
 }
 
-/// Best-effort real folder of a slug (`D--Code-Work-Space-Games-Decomp` -> `D:\Code\Work Space Games\Decomp`)
+/// Best-effort real folder of a slug (`D--Code-Work-Space-Games-Demos` -> `D:\Code\Work Space Games\Demos`)
 /// by matching the folders that exist on disk, one level at a time (a `-` may stand for `\`, `:`, a space, `_`, or
 /// a real dash). Only lists folders. When the rest no longer exists, the deepest folder found plus the rest of the
 /// slug as one name. `None` when the slug does not start with a drive (`X--`).
@@ -526,7 +526,7 @@ impl ProjectTree {
 
     /// Display name of every project, in `projects` order: a nickname (by any of its slugs) wins; otherwise its
     /// folder's name (the node keeps the whole collapsed chain), and for projects sharing a name the first parent
-    /// folder that tells them apart ("Dashboard · WorkSpacePrePublic", "Amnesia · Script").
+    /// folder that tells them apart ("Dashboard · WorkSpaceDrafts", "Arcade · Script").
     pub fn labels(&self, nicknames: &HashMap<String, String>) -> Vec<String> {
         let nick = |p: &TreeProject| {
             std::iter::once(&p.slug).chain(p.aliases.iter()).find_map(|s| nicknames.get(s).cloned())

@@ -112,11 +112,11 @@ test('bus: from the brain surface out toward the constellation, horizontal run t
 
 test('folder sectors: the own constellation sits closest, each group keeps one contiguous slice', async () => {
   const { sectorLayout, EMPTY_SPREAD } = await import('../../ui/engine/cosmos-layout.js');
-  const keys = ['own', ...Array(22).fill('dct'), 'android', ...Array(4).fill('games'), ...Array(3).fill('priv'), 'triade', ...Array(8).fill('out'), 'scratch'];
+  const keys = ['own', ...Array(22).fill('dct'), 'android', ...Array(4).fill('games'), ...Array(3).fill('priv'), 'tracker', ...Array(8).fill('out'), 'scratch'];
   const entries = keys.map((sector, i) => ({ sector, own: sector === 'own', spread: i % 3 ? EMPTY_SPREAD : constellationSpread((i * 3) % 16 + 1) }));
   const { centers, sectors } = sectorLayout(entries);
   assert.equal(centers.length, entries.length);
-  assert.deepEqual(sectors.map((S) => S.key), ['own', 'dct', 'android', 'games', 'priv', 'triade', 'out', 'scratch']);
+  assert.deepEqual(sectors.map((S) => S.key), ['own', 'dct', 'android', 'games', 'priv', 'tracker', 'out', 'scratch']);
   const r = (c) => Math.hypot(c.x, c.z);
   for (let i = 1; i < centers.length; i++) assert.ok(r(centers[0]) < r(centers[i]), `own closer than ${i}`);
   // going round the brain, each sector is one contiguous run

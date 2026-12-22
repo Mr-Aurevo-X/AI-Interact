@@ -220,11 +220,14 @@ impl CodeView {
             .get("session")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(8).collect());
+            .map(str::to_owned);
         let text = |k: &str, max: usize| {
             v.get(k).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(max).collect::<String>())
         };
-        Some(CodeEventDto { id, kind: kind.into(), session, tool: text("tool", 64), file: text("file", 260), detail: text("detail", 160), project: None })
+        let tool_use_id = v.get("tuid").and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty()).map(str::to_owned);
+        let detail = if kind == "bash" { None } else { text("detail", 160) };
+        Some(CodeEventDto { id, kind: kind.into(), session, tool_use_id, tool: text("tool", 64), file: text("file", 260), detail, project: None })
     }
 }
 
@@ -871,6 +874,7 @@ mod tests {
         assert_eq!(
             got,
             CodeEventDto {
+                tool_use_id: None,
                 id: Some("src/a.rs".into()),
                 kind: "write".into(),
                 session: Some("abcd1234".into()),
@@ -881,9 +885,17 @@ mod tests {
             }
         );
         // Detail is kept for the live stream, cut to 160 characters.
-        let mut long = ev("bash", "pre", None, None);
+        let mut long = ev("write", "pre", None, None);
         long["detail"] = Value::String("y".repeat(400));
         assert_eq!(code.code_event(&long).unwrap().detail.map(|d| d.chars().count()), Some(160));
+        let mut shell = ev("bash", "pre", None, None);
+        shell["detail"] = serde_json::json!("private-marker");
+        shell["tuid"] = serde_json::json!("x".repeat(512));
+        let dto = serde_json::to_value(code.code_event(&shell).unwrap()).unwrap();
+        assert_eq!(dto["toolUseId"], shell["tuid"]);
+        assert!(!dto.to_string().contains("private-marker"));
+        shell["tuid"] = serde_json::json!("  ");
+        assert_eq!(code.code_event(&shell).unwrap().tool_use_id, None);
         // Other spelling, pruned file -> nearest kept ancestor.
         let spelled = PathBuf::from(root.to_string_lossy().to_uppercase().replace('\\', "/")).join("SRC").join("node_modules").join("z.js");
         assert_eq!(code.code_event(&ev("read", "pre", Some(&spelled), None)).unwrap().id.as_deref(), Some("src"));
@@ -896,9 +908,9 @@ mod tests {
         let mut null_file = ev("think", "pre", None, None);
         null_file["file"] = Value::Null;
         assert_eq!(code.code_event(&null_file).unwrap().kind, "think");
-        // Unknown type: `think`, as the brain does. Long session: 8 chars.
+        // Unknown type: `think`, as the brain does. Keep the full session key.
         let u = code.code_event(&ev("weird", "pre", None, Some("0123456789abcdef"))).unwrap();
-        assert_eq!((u.kind.as_str(), u.session.as_deref()), ("think", Some("01234567")));
+        assert_eq!((u.kind.as_str(), u.session.as_deref()), ("think", Some("0123456789abcdef")));
         // Not an event, or not `pre`.
         assert!(code.code_event(&ev("read", "post", Some(&a), None)).is_none());
         assert!(code.code_event(&serde_json::json!({"kind": "hello"})).is_none());

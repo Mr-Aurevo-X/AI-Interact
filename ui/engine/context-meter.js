@@ -41,19 +41,24 @@ export function formatTokens(n) {
 
 /** The gauge label. `shown`: the fill being drawn (animated toward state.fill). Exact: '43 % · 86k / 200k';
  *  exact with no certain limit: '211k' (tokens only, no percentage); estimate (or an exact session just
- *  compacted, before its next reading): '~43 %'. */
+ *  compacted, before its next reading): '~43 %'. `state.agent` (several agents live) names whose context it is;
+ *  `state.hidden` (only sessions without a reliable reading) shows nothing. */
 export function contextText(state, shown = state?.fill) {
   if (!state) return 'CONTEXT · no session';
+  if (state.hidden) return '';
+  const head = `${state.agent ? `${state.agent.toUpperCase()} ` : ''}CONTEXT`;
   const pct = Math.round((Number(shown) || 0) * 100);
   if (state.exact && state.tokens != null) {
     return state.limit
-      ? `CONTEXT · ${pct} % · ${formatTokens(state.tokens)} / ${formatTokens(state.limit)}`
-      : `CONTEXT · ${formatTokens(state.tokens)}`;
+      ? `${head} · ${pct} % · ${formatTokens(state.tokens)} / ${formatTokens(state.limit)}`
+      : `${head} · ${formatTokens(state.tokens)}`;
   }
-  return `CONTEXT · ~${pct} %`;
+  return `${head} · ~${pct} %`;
 }
 
-export function createContextMeter({ budget = 200000, base = 18000, compactAt = 0.92, keep = 0.16 } = {}) {
+/** `estimates(session)`: whether the estimate applies. Its costs and threshold are Claude Code's, so a session of
+ *  another agent stays out of the meter until it has an exact reading. */
+export function createContextMeter({ budget = 200000, base = 18000, compactAt = 0.92, keep = 0.16, estimates = () => true } = {}) {
   const S = new Map();                 // session key -> { fill, compactions, at, exact, tokens, limit, source }
   const keyOf = (s) => (s == null ? null : String(s));
   const get = (s, now) => {
@@ -67,13 +72,17 @@ export function createContextMeter({ budget = 200000, base = 18000, compactAt = 
   };
   const touch = (e, now) => { e.at = Number.isFinite(now) ? now : e.at + 1; S.delete(e.session); S.set(e.session, e); };   // Map order = recency
   const out = (e, compacted = false) => ({ fill: e.fill, compacted });
+  const unmeasured = (s) => !estimates(s) && !S.get(keyOf(s))?.exact;
+  const NOTHING = { fill: 0, compacted: false };
   function start(s, now) {
+    if (unmeasured(s)) return NOTHING;
     const e = get(s, now);
     if (!e.exact) { e.fill = Math.min(compactAt, base / budget); e.compactions = 0; }   // exact: the reading stays
     touch(e, now);
     return out(e);
   }
   function add(s, kind, now) {
+    if (unmeasured(s)) return NOTHING;
     const e = get(s, now);
     let compacted = false;
     if (!e.exact) {                    // estimate only: exact sessions move with their readings
@@ -84,7 +93,8 @@ export function createContextMeter({ budget = 200000, base = 18000, compactAt = 
     return out(e, compacted);
   }
   function compact(s, now) {
-    const e = S.get(keyOf(s)); if (!e) return { fill: 0, compacted: false };
+    const e = S.get(keyOf(s)); if (!e) return NOTHING;
+    if (!estimates(s)) { S.delete(keyOf(s)); return { fill: 0, compacted: true }; }   // no estimate to fall back on
     e.fill = keep; e.compactions++; e.tokens = null; touch(e, now);   // the next reading gives the real size
     return out(e, true);
   }

@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ai-interact"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "memcore-core",
  "notify",
@@ -1986,7 +1986,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memcore-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "regex",
  "serde",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "memcore-hook"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde_json",
 ]

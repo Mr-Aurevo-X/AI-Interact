@@ -124,7 +124,17 @@ fn post_write_of_memory_file_becomes_a_write() {
 }
 
 #[test]
-fn read_without_file_uses_cwd() {
+fn only_local_search_falls_back_to_cwd() {
+    for tool in ["Read", "NotebookRead", "WebFetch", "WebSearch"] {
+        let m = brain_message_from_hook(&hook("PreToolUse", tool, None), 1).unwrap();
+        assert!(m["file"].is_null(), "{tool}");
+    }
+    for file in [None, Some("main.rs")] {
+        let m = brain_message_from_hook(&hook("PreToolUse", "apply_patch", file), 1).unwrap();
+        assert_eq!(m["type"], "write");
+        assert_eq!(m["file"].as_str(), file);
+        assert_eq!(m["tuid"], "tu_9");
+    }
     let m = brain_message_from_hook(&hook("PreToolUse", "Grep", None), 1).unwrap();
     assert_eq!(m["type"], "read");
     assert_eq!(m["file"], "C:\\Projects\\demo");

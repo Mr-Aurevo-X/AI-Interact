@@ -53,10 +53,10 @@ fn a_slug_without_transcripts_is_decoded_from_the_folders_on_disk() {
     let long = std::fs::canonicalize(tmp.path()).unwrap();
     let long = std::path::PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\").to_string());
     let base = long.as_path();
-    for d in ["Work Space Games/Decomp", "Work Space Games/Script/Amnesia", "Work Space/03_Standalones/Hub-Reseau", "Dev Central/Tree"] {
+    for d in ["Work Space Games/Demos", "Work Space Games/Script/Arcade", "Work Space/03_Standalones/Hub-Reseau", "Dev Central/Tree"] {
         std::fs::create_dir_all(base.join(d)).unwrap();
     }
-    for d in ["Work Space Games/Decomp", "Work Space Games/Script/Amnesia", "Work Space/03_Standalones/Hub-Reseau"] {
+    for d in ["Work Space Games/Demos", "Work Space Games/Script/Arcade", "Work Space/03_Standalones/Hub-Reseau"] {
         let real = base.join(d);
         let slug = project_slug(&real.to_string_lossy());
         let got = decode_slug(&slug).unwrap();
@@ -105,11 +105,11 @@ fn folders_deeper_than_three_levels_merge_into_their_ancestor() {
 #[test]
 fn chains_of_empty_single_child_folders_collapse() {
     let t = build_tree(&[
-        f(r"D:\Code\Games\Decomp", 16, 0),
-        f(r"D:\Code\Games\Script\Amnesia", 5, 0),
-        f(r"D:\Code\Games\Doc\Amnesia", 0, 4),
+        f(r"D:\Code\Games\Demos", 16, 0),
+        f(r"D:\Code\Games\Script\Arcade", 5, 0),
+        f(r"D:\Code\Games\Doc\Arcade", 0, 4),
         f(r"C:\Users\me\Documents\Unreal Projects\Drivers", 1, 2),
-        f(r"C:\Users\me\Desktop\Decomp", 0, 14),
+        f(r"C:\Users\me\Desktop\Demos", 0, 14),
         f(r"C:\Users\me\Desktop\Script", 0, 4),
     ]);
     assert_eq!(
@@ -117,12 +117,12 @@ fn chains_of_empty_single_child_folders_collapse() {
         vec![
             "Code",
             "  Games",
-            "    Decomp [16/0]",
-            "    Doc › Amnesia [0/4]",
-            "    Script › Amnesia [5/0]",
+            "    Demos [16/0]",
+            "    Doc › Arcade [0/4]",
+            "    Script › Arcade [5/0]",
             "Outside Code",
             "  Desktop",
-            "    Decomp [0/14]",
+            "    Demos [0/14]",
             "    Script [0/4]",
             "  Documents › Unreal Projects › Drivers [1/2]",
         ]
@@ -163,12 +163,12 @@ fn outside_projects_group_by_their_nearest_meaningful_folder() {
         f(r"D:\Code\A\X", 1, 0),
         f(r"D:\Code\B", 1, 0),
         f(r"D:\Cube", 0, 1),
-        f(r"D:\ClaudeBrainFX", 0, 1),
-        f(r"D:\WorkSpacePrePublic\01_Hubs\Hub-Reseau", 0, 1),
-        f(r"D:\WorkSpacePrePublic\03_Standalones\Dashboard", 0, 1),
-        f(r"D:\WorkSpacePrePublic\03_Standalones\VoidBlob", 0, 1),
+        f(r"D:\CanvasDemo", 0, 1),
+        f(r"D:\WorkSpaceDrafts\01_Hubs\Hub-Reseau", 0, 1),
+        f(r"D:\WorkSpaceDrafts\03_Standalones\Dashboard", 0, 1),
+        f(r"D:\WorkSpaceDrafts\03_Standalones\VoidBlob", 0, 1),
         f(r"C:\Users\me\Desktop\Toolbox", 0, 1),
-        f(r"C:\Users\me\Desktop\Stats-Editor", 0, 1),
+        f(r"C:\Users\me\Desktop\Sheet-Editor", 0, 1),
     ]);
     assert_eq!(
         outline(&t),
@@ -177,12 +177,12 @@ fn outside_projects_group_by_their_nearest_meaningful_folder() {
             "  A › X [1/0]",
             "  B [1/0]",
             "Outside Code",
-            "  ClaudeBrainFX [0/1]",
+            "  CanvasDemo [0/1]",
             "  Cube [0/1]",
             "  Desktop",
-            "    Stats-Editor [0/1]",
+            "    Sheet-Editor [0/1]",
             "    Toolbox [0/1]",
-            "  WorkSpacePrePublic",
+            "  WorkSpaceDrafts",
             "    01_Hubs › Hub-Reseau [0/1]",
             "    03_Standalones",
             "      Dashboard [0/1]",
@@ -215,30 +215,30 @@ fn a_file_routes_to_the_deepest_project_that_holds_it() {
 fn labels_use_nicknames_and_tell_same_named_projects_apart() {
     let t = build_tree(&[
         f(r"D:\Code\Tree\03_Standalones\Dashboard", 1, 1),
-        f(r"D:\WorkSpacePrePublic\03_Standalones\Dashboard", 0, 1),
+        f(r"D:\WorkSpaceDrafts\03_Standalones\Dashboard", 0, 1),
         f(r"D:\Code\Tree\03_Standalones\Other", 1, 1),
     ]);
     let l = t.labels(&HashMap::new());
     let by = |folder: &str| l[t.projects.iter().position(|p| p.folder == folder).unwrap()].clone();
     assert_eq!(by(r"D:\Code\Tree\03_Standalones\Dashboard"), "Dashboard · Tree");
-    assert_eq!(by(r"D:\WorkSpacePrePublic\03_Standalones\Dashboard"), "Dashboard · WorkSpacePrePublic");
+    assert_eq!(by(r"D:\WorkSpaceDrafts\03_Standalones\Dashboard"), "Dashboard · WorkSpaceDrafts");
     assert_eq!(by(r"D:\Code\Tree\03_Standalones\Other"), "Other");
     let mut n = HashMap::new();
     n.insert(project_slug(r"D:\Code\Tree\03_Standalones\Other"), "Mine".to_string());
     let l = t.labels(&n);
     assert!(l.contains(&"Mine".to_string()));
     // a collapsed chain keeps the whole chain on its node, the project is named after its folder
-    let t = build_tree(&[f(r"D:\Code\Games\Script\Amnesia", 5, 0), f(r"D:\Code\Games\Doc\Amnesia", 0, 4), f(r"D:\Code\Games\Decomp", 1, 0)]);
+    let t = build_tree(&[f(r"D:\Code\Games\Script\Arcade", 5, 0), f(r"D:\Code\Games\Doc\Arcade", 0, 4), f(r"D:\Code\Games\Demos", 1, 0)]);
     let l = t.labels(&HashMap::new());
-    assert_eq!(l, vec!["Decomp", "Amnesia · Doc", "Amnesia · Script"]);
-    assert_eq!(t.nodes[t.projects[2].node].label, "Script › Amnesia");
+    assert_eq!(l, vec!["Demos", "Arcade · Doc", "Arcade · Script"]);
+    assert_eq!(t.nodes[t.projects[2].node].label, "Script › Arcade");
 }
 
 #[test]
 fn missing_folders_without_memories_are_hidden_and_with_memories_flagged() {
     let t = build_tree(&[
-        f(r"D:\Code\Games\Decomp", 16, 0),
-        gone(r"C:\Users\me\Desktop\Decomp", 0, 14),
+        f(r"D:\Code\Games\Demos", 16, 0),
+        gone(r"C:\Users\me\Desktop\Demos", 0, 14),
         gone(r"D:\Code\Tree\03_Standalones\Plurivue", 0, 1),
         gone(r"D:\Code\Tree\03_Standalones\OldNotes", 2, 0),
         f(r"D:\Code\Tree\03_Standalones\ViewKit", 1, 1),
@@ -255,7 +255,7 @@ fn missing_folders_without_memories_are_hidden_and_with_memories_flagged() {
     assert!(!t.nodes.iter().any(|n| n.label.contains("Users") || n.label.contains("Desktop")), "no empty Outside branch left");
     // disambiguation only sees the visible projects
     let l = t.labels(&HashMap::new());
-    assert_eq!(l[t.projects.iter().position(|p| p.folder.ends_with("Decomp")).unwrap()], "Decomp");
+    assert_eq!(l[t.projects.iter().position(|p| p.folder.ends_with("Demos")).unwrap()], "Demos");
 }
 
 #[test]

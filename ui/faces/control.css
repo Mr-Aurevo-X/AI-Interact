@@ -1,4 +1,14 @@
 /* Faces as a control post: waiting emphasis, badges, detail card. */
+/* Agent of a session: a written badge. Claude's orange is earthier than --orange, which means "waiting for you". */
+:root { --agent-claude: #d97a4e; --agent-codex: #5b9dff; --agent-unknown: #8a8f98; }
+.agent-badge { display: inline-block; box-sizing: border-box; font: 700 .62rem/1.45 var(--mono); padding: 0 6px; border-radius: 9px; border: 1px solid currentColor; background: rgba(8, 10, 16, .85); white-space: nowrap; }
+.agent-badge[hidden] { display: none; }
+.agent-dot { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+.agent-badge.is-claude, .agent-dot.is-claude { color: var(--agent-claude); }
+.agent-badge.is-codex, .agent-dot.is-codex { color: var(--agent-codex); }
+.agent-badge.is-unknown, .agent-dot.is-unknown { color: var(--agent-unknown); }
+.fb-tile > .agent-badge { position: absolute; top: 2px; left: 2px; pointer-events: none; }
+.fb-tile.is-wait > .agent-badge { top: 23px; }   /* under a long "Waiting 1h 20m" */
 .corner-cell, .fb-tile { position: relative; }
 .corner-cell { cursor: pointer; }
 .fb-tile.is-wait, .corner-cell.is-wait { animation: ctl-pulse 1.8s ease-in-out infinite; border-radius: 10px; }

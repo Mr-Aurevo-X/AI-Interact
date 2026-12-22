@@ -63,6 +63,16 @@ pub fn pretty_slug(slug: &str, nicknames: &HashMap<String, String>) -> String {
     slug.split('-').rev().find(|s| !s.is_empty()).unwrap_or(slug).to_string()
 }
 
+/// Name of a folder outside the known projects: its nickname, else its own last part ("RC-11"),
+/// which the slug alone cannot give back.
+pub fn folder_label(folder: &str, nicknames: &HashMap<String, String>) -> String {
+    let slug = crate::faces::project_slug(folder);
+    match folder.split(['\\', '/']).rev().find(|s| !s.is_empty()) {
+        Some(name) if !nicknames.contains_key(&slug) && !name.ends_with(':') => name.to_string(),
+        _ => pretty_slug(&slug, nicknames),
+    }
+}
+
 /// Separator between a project name and the folder that tells two same-named projects apart.
 pub const LABEL_SEP: &str = " · ";
 
@@ -82,7 +92,7 @@ fn ancestors(slug: &str, folder: Option<&str>) -> Vec<String> {
 
 /// Display name of every project: `pretty_slug`, and for projects sharing a name (without a nickname), the first
 /// parent folder that tells it apart from the others: "Dashboard · 03_Standalones", or higher up when the closest
-/// parents are the same ("Dashboard · WorkSpacePrePublic"). `folder_of(slug)` gives a project's real folder
+/// parents are the same ("Dashboard · WorkSpaceDrafts"). `folder_of(slug)` gives a project's real folder
 /// when it can (called only for those projects); the slug is the fallback. Keys: the slugs as given.
 pub fn project_labels(slugs: &[String], nicknames: &HashMap<String, String>, folder_of: impl Fn(&str) -> Option<String>) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = slugs.iter().map(|s| (s.clone(), pretty_slug(s, nicknames))).collect();

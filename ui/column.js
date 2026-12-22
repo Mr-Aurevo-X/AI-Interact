@@ -45,7 +45,7 @@ function tiles(box, defs) {
 /**
  * @param {Record<string, HTMLElement>} els  feed, today, memTiles, latest, codeTiles, langs, scanFoot, rootLine
  * @param {{ t: Function, lang: string, storage?: Storage, onOpenMemory?: (id: string) => void,
- *           whoOf?: (session: string) => string | null }} opts
+ *           whoOf?: (session: string) => { name: string, agent: string, label: string } | null }} opts
  */
 export function createColumn(els, { t, lang = 'en', storage = window.localStorage, onOpenMemory = () => {}, whoOf = () => null }) {
   const day = createDayLog(storage);
@@ -64,9 +64,15 @@ export function createColumn(els, { t, lang = 'en', storage = window.localStorag
     li.dataset.kind = it.a.kind;
     const text = sentence(it.a, t);
     li.append(h('i', 'mc-ev-ic', it.a.icon), h('span', 'mc-ev-txt', text));
-    if (it.who) li.append(h('small', 'mc-ev-who', it.who));
+    if (it.who) {
+      const who = h('small', 'mc-ev-who');
+      const dot = h('i', `agent-dot is-${it.who.agent}`);
+      dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', it.who.label);
+      who.append(dot, it.who.name);
+      li.append(who);
+    }
     li.append(h('time', 'mc-ev-t', clock(it.ts)));
-    li.title = [text, it.who].filter(Boolean).join(' · ');
+    li.title = [text, it.who?.label, it.who?.name].filter(Boolean).join(' · ');
     if (it.id) {
       li.classList.add('is-link');
       li.tabIndex = 0;
@@ -87,14 +93,16 @@ export function createColumn(els, { t, lang = 'en', storage = window.localStorag
 
   function renderToday() {
     const v = day.view(Date.now());
-    if (!v.files.length) { els.today.replaceChildren(h('li', 'mc-today-empty', t('today.empty'))); }
+    if (!v.files.length && !v.edits) { els.today.replaceChildren(h('li', 'mc-today-empty', t('today.empty'))); }
     else {
-      els.today.replaceChildren(...v.files.slice(0, TODAY_SHOWN).map((f) => {
+      const rows = v.files.slice(0, TODAY_SHOWN).map((f) => {
         const li = h('li', 'mc-today-row');
         li.append(h('i', 'mc-ev-ic', ICON.write), h('span', 'mc-today-name', f.name), h('small', null, f.n > 1 ? `×${f.n}` : ''));
         li.title = f.path;
         return li;
-      }));
+      });
+      if (v.edits) rows.push(h('li', 'mc-today-empty', t('today.edits', { n: v.edits })));
+      els.today.replaceChildren(...rows);
     }
     mem.recalled.v.textContent = fmt(v.recalls, lang);
   }
@@ -160,7 +168,7 @@ export function createColumn(els, { t, lang = 'en', storage = window.localStorag
     code(c) {
       const a = codeAction(c);
       push({ a, ts: Date.now(), id: null, who: c?.session ? whoOf(c.session) : null });
-      if (c?.kind === 'write' && (c.file || c.id)) { day.write(c.file ?? c.id, Date.now()); renderToday(); }
+      if (day.code(c, Date.now())) renderToday();
     },
     /** `mem://event`; `id` = graph node of the memory (click opens its card), `name` = its display name. */
     memory(e, id, name) {
@@ -169,6 +177,8 @@ export function createColumn(els, { t, lang = 'en', storage = window.localStorag
       push({ a, ts: e?.ts_ms ?? Date.now(), id: id ?? null, who: e?.session ? whoOf(e.session) : null });
       if (e.kind === 'recall') { day.recall(Date.now()); renderToday(); }
     },
+    /** A session is over, with or without a SessionEnd hook. */
+    sessionEnd(session) { day.end(session); },
     setStats(s) { stats = { ...stats, ...s }; renderMem(); },
     setLatest(buttons) { els.latest.replaceChildren(...(buttons.length ? buttons : [h('p', 'mc-empty', t('mem.none'))])); },
     setTree(r, nodes) {

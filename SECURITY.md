@@ -8,8 +8,8 @@ makes no connection outside the machine.
 
 Local network use, always on `127.0.0.1`:
 
-- `3545`: receiver for the events sent by `ai-interact-hook.exe` (the Claude Code hook relay) and for the
-  settings reload asked by `ai-interact roots …`;
+- `3545`: receiver for the events sent by `ai-interact-hook.exe` (the hook relay for Claude Code and, if you
+  add its hooks yourself, Codex) and for the settings reload asked by `ai-interact roots …`;
 - `3646` (or the `--port` you give): the page served in browser mode, only while browser mode is on.
 
 Files written: `%LOCALAPPDATA%\AI-Interact\` (settings, event log, backups, relay copy in `bin\`, tool
@@ -37,8 +37,13 @@ few weeks.
 - **Hook receiver** binds `127.0.0.1` only and refuses any request that carries an `Origin` header (that is,
   from a web page) or a `Host` other than the loopback address and its port.
 - **Hook relay** keeps only an allow-listed summary of each event (event name, session id, folder, tool name,
-  the path of the file a tool works on, the short text of a notification). Prompts, commands and file
-  contents are never forwarded. It prints nothing and always exits 0.
+  tool call id, the path of the file a tool works on, why a session started or a rule was loaded, the kind of a
+  notification but never its text). Prompts, commands and file contents are never forwarded. It prints nothing
+  and always exits 0. It sends an event again only when the receiver clearly refused it, within a time limit.
+- **Diagnostic trace** is off. Creating an empty file named `diagnostic.on` in the data folder turns it on for
+  30 minutes. `diagnostic.jsonl` then holds times, event names, start sources, tool names, whether a face is
+  shown and how many events were refused, never an id, a folder, a file name or any text. Tool names can include
+  the names of your MCP servers. The file stays until you delete it.
 - **Hook install** changes only AI-Interact's own entries in `~/.claude/settings.json`, after a backup, and
   refuses to touch a file that is not valid JSON.
 - **Session transcripts**: only paths, timestamps, session and tool ids, session titles, model names and token

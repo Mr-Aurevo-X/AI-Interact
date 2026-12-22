@@ -1,5 +1,6 @@
 // Neural Core-style panels of full mode: pure logic (layout, bounds, persistence, feed).
 // No DOM here: tested by tests/js/hud-layout.test.mjs.
+import { shortSession } from './session-key.js';
 
 /** Panels, in the order of the Settings tab. `x`/`y`: default top-left corner; `right` = anchored to the right. */
 export const HUD_PANELS = [
@@ -145,7 +146,7 @@ export function memoryLine(e) {
   const kind = k === 'write' ? 'mwrite' : k === 'create' ? 'mcreate' : k === 'delete' ? 'mdelete' : k;
   const st = FEED_STYLE[kind];
   if (!st) return null;
-  const text = e.path ? shortPath(e.path, 2) : e.session ? String(e.session).slice(0, 8) : '—';
+  const text = e.path ? shortPath(e.path, 2) : shortSession(e.session);
   return { kind, tag: st[0], color: st[1], text };
 }
 

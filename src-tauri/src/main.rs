@@ -5,6 +5,7 @@ mod code;
 mod commands;
 mod control;
 mod ctxwatch;
+mod diag;
 mod inspect;
 mod mascot;
 mod live;
@@ -18,6 +19,7 @@ use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::ShortcutState;
 
+#[cfg(not(test))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli::run(&args) {

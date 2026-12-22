@@ -1,8 +1,9 @@
-// Bottom bar of the full window: one small chip per live Claude Code session (pixel face, name, state),
+// Bottom bar of the full window: one small chip per live session (pixel face, name, agent, state),
 // from the same face state as the Faces tab and board (get_faces / mem://faces).
 // Faces live only while the bar is shown (show(false): disposed, nothing animates). All text via textContent.
 import { mountFace } from './faces/catalog.js';
 import { cornerModel } from './faces/corner.js';
+import { displayNames, paintAgent, withAgent } from './faces/agent.js';
 
 /**
  * @param {HTMLElement} box   chip container
@@ -45,7 +46,10 @@ export function createSessionBar(box, { t, onPick = () => {} }) {
         text.className = 'mc-stext';
         const name = document.createElement('b');
         const state = document.createElement('small');
-        text.append(name, state);
+        const line = document.createElement('span');
+        line.className = 'mc-sline';
+        line.append(paintAgent(document.createElement('span'), e.id), state);
+        text.append(name, line);
         chip.append(host, text);
         chip.addEventListener('click', () => onPick(e.id));
         m = { key: e.face, chip, handle: mountFace(host, e.face), name, state };
@@ -56,7 +60,7 @@ export function createSessionBar(box, { t, onPick = () => {} }) {
       m.chip.classList.toggle('is-urgent', e.urgent);
       m.name.textContent = e.name;
       m.state.textContent = word;
-      m.chip.title = [e.name, word, e.detail].filter(Boolean).join(' · ');
+      m.chip.title = [withAgent(e.id, e.name), word, e.detail].filter(Boolean).join(' · ');
       m.handle.set(e.state, e.subagents);
       if (box.children[i] !== m.chip) box.insertBefore(m.chip, box.children[i] ?? null);
     });
@@ -68,11 +72,8 @@ export function createSessionBar(box, { t, onPick = () => {} }) {
       if ('settings' in next) settings = next.settings;
       render();
     },
-    /** Name of a live session by id (full id or its first 8 characters). */
-    nameOf(id) {
-      const k = String(id ?? '').slice(0, 8);
-      return k ? sessions.find((s) => String(s.id).slice(0, 8) === k)?.name ?? null : null;
-    },
+    /** Name of a live session by its full id, as the chips show it. */
+    nameOf(id) { return displayNames(sessions).get(id) ?? null; },
     count: () => sessions.length,
     sessions: () => sessions,
     show(on) { visible = !!on; if (visible) render(); else clear(); },

@@ -4,11 +4,11 @@ description: "C:\\Projects\\private-notes (journal, drafts, scripts) must never 
 metadata:
   node_type: memory
   type: feedback
-  originSessionId: 897b6f07-24a9-4785-a6a1-e2e093d29ddc
-  modified: 2026-12-13T21:27:17.398Z
+  originSessionId: 11111111-2222-4333-8444-555555555555
+  modified: 2026-01-02T03:04:05.678Z
 ---
 
-Everything under `C:\Projects\private-notes` must NEVER be committed or pushed to a public host (no remote, no release, no push). Stated explicitly on 2026-12-13 when moving the journal, drafts and scripts folders there.
+Everything under `C:\Projects\private-notes` must NEVER be committed or pushed to a public host (no remote, no release, no push). Stated explicitly on 2026-01-02 when moving the journal, drafts and scripts folders there.
 
 **Why:** personal material, must stay strictly local.
-**How to apply:** never run git commit/push, repo creation, release or any upload for anything in that tree; don't offer to. If git is ever wanted there, ask first and keep it local-only. Related: [[private-repos-never-github]], [[cleanup-rule]].
+**How to apply:** never run git commit/push, repo creation, release or any upload for anything in that tree; don't offer to. If git is ever wanted there, ask first and keep it local-only. Related: [[private-repos-stay-local]], [[cleanup-rule]].
