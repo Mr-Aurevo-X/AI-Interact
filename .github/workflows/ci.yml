@@ -26,7 +26,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # The app bundles target/release/memcore-hook.exe as a resource: tauri-build needs it to exist.
+      # The app bundles target/release/ai-interact-hook.exe (built by the memcore-hook crate) as a resource: tauri-build needs it to exist.
       - name: Build the hook relay
         run: cargo build --release -p memcore-hook
 

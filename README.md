@@ -492,7 +492,12 @@ If your port works, an issue or a pull request with what you changed is welcome.
 
 ## Development
 
+On a fresh clone, build the hook relay once before anything else: the app bundles
+`target\release\ai-interact-hook.exe`, and without it `cargo test` fails in the build script of `ai-interact`
+before running a single test.
+
 ```powershell
+cargo build --release -p memcore-hook
 cargo test --workspace
 node --test tests/js/*.test.mjs
 cargo tauri dev
