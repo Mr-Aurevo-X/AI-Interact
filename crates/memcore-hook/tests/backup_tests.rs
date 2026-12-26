@@ -275,8 +275,9 @@ fn age(path: &Path, days: u64) {
 #[test]
 fn space_is_made_from_old_sessions_never_from_recent_ones() {
     let mut b = bench();
-    b.limits.total = 3_000;
-    let text = "x".repeat(1_000);
+    // Large next to the notes kept with each copy, whose size follows the length of the temp path.
+    b.limits.total = 30_000;
+    let text = "x".repeat(10_000);
     let p = b.file("a.txt", &text);
     b.pre("old", &p);
     b.pre("recent", &p);
@@ -286,8 +287,8 @@ fn space_is_made_from_old_sessions_never_from_recent_ones() {
     b.pre("welcome", &p);
     assert!(b.kept("old", &p).is_none(), "the oldest left");
     assert!(b.kept("recent", &p).is_some());
-    assert_eq!(b.kept("welcome", &p).unwrap().1.len(), 1_000);
-    assert!(b.store.bytes() <= 3_000, "{}", b.store.bytes());
+    assert_eq!(b.kept("welcome", &p).unwrap().1.len(), 10_000);
+    assert!(b.store.bytes() <= 30_000, "{}", b.store.bytes());
 }
 
 #[test]

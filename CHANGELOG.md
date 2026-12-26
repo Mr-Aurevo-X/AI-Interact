@@ -30,7 +30,7 @@ changed, and the app can now write in a project folder, only when you click (see
 
 - **Start a coordination**: describe the job once, choose the AIs, their roles and the level, copy the first message.
 - **Cards**: who does what, how many tasks are finished, what waits for your decision, and the short message to pass on.
-- **What needs a look**: a report nobody handled, two AIs on the same files, a mission without news. Optional notifications.
+- **What needs a look**: a report with no follow-up recorded, two AIs on the same files, a mission without news. Optional notifications.
 - **Go on or hand over**: a takeover document, shown and corrected before it is created. An existing one is never replaced.
 - **Closing and clean-up**: what still stands in the way, then the documents you tick go to the Recycle Bin.
 - **Detailed view**: agents, missions, reserved files, and the reserved files that changed.

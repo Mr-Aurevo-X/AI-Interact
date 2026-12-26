@@ -1,10 +1,19 @@
 # AI-Interact
 
-**A live, local window into what Claude Code remembers and does.** AI-Interact draws your Claude Code memory
-(memory files, `CLAUDE.md` rules, sessions) as a living 3D brain, shows one pixel-art face per running session
-in a corner of your screen, and helps you check, undo and hand over what the sessions did. It can also run your own code
-checks (gitleaks, ruff, cargo-audit…) and follow a job shared by several AIs. Codex sessions, and any other AI that can run a
-command, can show their faces too. Everything stays on your machine.
+**See what your AI assistants do, check it, undo it, and make them work together.** AI-Interact is a local Windows app for people
+who work with one AI or several: Claude Code, Codex, or any other that can run a command on its events. Each running session gets
+a pixel-art face in a corner of your screen. The app tells you whether tests were really run, warns you about risky commands,
+puts files back, prepares the message that hands the work to another AI, and follows a job shared by several of them. It also draws
+the memory of Claude Code as a living 3D brain. Everything stays on your machine.
+
+| | Claude Code | Codex | Any other AI |
+|---|---|---|---|
+| Faces, live activity, activity on the brain | yes, one button | yes, [a file to add](#codex-sessions-optional) | yes, if it can run a command on its events ([how](#any-other-ai-optional)) |
+| Really done?, Going in circles, Careful!, My rules, Undo, Hand over | yes | yes | yes, as far as its events tell |
+| [Coordination](#coordination-several-ais-on-one-job) of a shared job | yes | yes | yes, even a chat in a web page |
+| Memory views, context gauge, Go to session | yes | no | no |
+
+Claude Code and Codex are the two that have been tried. The memory views need Claude Code, because they read the files it keeps.
 
 ![AI-Interact demo](docs/media/ai-interact-demo.gif)
 
@@ -118,8 +127,8 @@ Your memories and your `CLAUDE.md` files are **never modified**. Your code is ne
 ## Requirements
 
 - **Windows 10 or 11, 64-bit.** For Linux and macOS, see [Linux and macOS](#linux-and-macos).
-- **[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)**, whose memory and sessions
-  AI-Interact shows.
+- **[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)**, for the memory views and the one-button
+  setup of the hooks. [Codex](#codex-sessions-optional) and [other AIs](#any-other-ai-optional) can be added next to it.
 - **Microsoft Edge WebView2 Runtime** (already there on Windows 11 and on up-to-date Windows 10).
 - **[Git](https://git-scm.com/download/win)** to clone the repository.
 - **[Rust](https://rustup.rs/)**, stable, MSVC toolchain (the default of `rustup` on Windows).
@@ -151,14 +160,14 @@ cargo build --release -p memcore-hook
 cargo tauri build
 ```
 
-The order matters: the first command builds the hook relay, which the second one bundles.
+Run the two `cargo` commands in this order: the first builds the hook relay, the second bundles it with the app.
 
 You get:
 
 | File | What it is |
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
-| `target\release\ai-interact-hook.exe` | The hook relay used by Claude Code (see [The hooks](#the-hooks)). |
+| `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
 | `target\release\bundle\nsis\AI-Interact_2.0.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
@@ -214,7 +223,7 @@ Other launch option: `--compact` starts directly in the corner window (used by *
    press **Add**. The brain grows from it. Details: [Code folders](#code-folders).
 5. **Pick a look**: Settings → **Brain style** (Neural, Strings, Atom, Tokamak) and **Theme**.
 6. **Pick faces**: menu ⚙ → **Face styles…**. Details: [Faces](#faces).
-7. Work with Claude Code as usual and watch.
+7. Work with your AI as usual and watch.
 
 If you used Memory Core before, step 4 may already be done: see [Coming from Memory Core](#coming-from-memory-core).
 
@@ -342,7 +351,7 @@ All four show the same data. Only one 3D view runs at a time, to keep memory use
 
 ## Faces
 
-One face per live session, Claude Code or [Codex](#codex-sessions-optional). Menu ⚙ → **Face styles…** (or the **Faces** tab of the full window):
+One face per live session, whatever the AI: Claude Code, [Codex](#codex-sessions-optional) or [another](#any-other-ai-optional). Menu ⚙ → **Face styles…** (or the **Faces** tab of the full window):
 
 - six faces: **Blob** (default), **Robot**, **Ghost**, **Cat** (pixel art), **Sphere**, **Minimal**;
 - a **default face**, plus **one face per project folder** (all sessions in that folder use it);
@@ -446,18 +455,22 @@ When Claude, Codex or others share a job, they can agree through plain files in 
 which files are reserved, who has finished. This view reads those files and tells you what waits for you. **Off until you turn
 it on**, application only.
 
+Turn the view on first, in the desktop app: name the coordination folder, the projects to follow and at least one **forbidden
+folder**, which is never read.
+
 1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced). Copy
    the message into a conversation of the AI that leads. That AI creates the documents, not the app.
+   For example, Claude leads and Codex reviews, or the other way round. Paste the short message of the lead into the other AI, then
+   paste its short reply back. The full instructions and the review stay in the project folder.
 2. **Cards**: one per job. Who does what, finished tasks, what waits for a decision, and the one-sentence message to pass on.
    For an AI that cannot read this disk, **Prepare for …** gathers the documents in one text and lists what looks sensitive in it.
    Read it before you send it.
-3. **To check** (figure at the top): a report nobody handled, two AIs with the same files, a job without news. Notifications are optional.
+3. **To check** (figure at the top): a report with no follow-up recorded, two AIs with the same files, a job without news. Notifications are optional.
 4. **Go on or hand over**: a document for a new conversation or another AI. You see it and correct it first.
 5. **Closing**, then **Clean up the documents**: nothing is ticked at first, and what you tick goes to the Recycle Bin.
 
 Good to know:
 
-- To turn it on, name the coordination folder, the projects to follow and the **forbidden folders** (at least one), which are never read.
 - The app sends nothing, starts no AI and never closes a job. A percentage counts finished tasks; without a clear count there is none.
 - **The messages and documents it prepares are in French**, whatever the language of the interface. You can edit them before copying.
   Documents written in English with the status codes (`in_progress`, `waiting_review`, `completed`…) are read as well.

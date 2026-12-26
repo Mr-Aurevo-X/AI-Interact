@@ -1745,7 +1745,10 @@ mod tests {
     }
 
     fn env() -> Env {
-        let tmp = tempfile::tempdir().unwrap();
+        // Long-name form of the temp folder: on CI runners it has a short 8.3 name (`RUNNER~1`), and the view compares and
+        // shows real paths.
+        let long = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let tmp = tempfile::tempdir_in(long.to_string_lossy().trim_start_matches(r"\\?\")).unwrap();
         let projects = tmp.path().join(".claude").join("projects");
         fs::create_dir_all(&projects).unwrap();
         let paths = Paths {
@@ -2145,7 +2148,7 @@ mod tests {
         fs::write(d.join("clash.txt"), "main\n").unwrap();
         git(&d, &["add", "."]);
         git(&d, &["commit", "-q", "-m", "main"]);
-        let _ = Command::new("git").args(["merge", "side"]).current_dir(&d).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = Command::new("git").args(["-c", "user.name=Tester", "-c", "user.email=tester@unit.example", "merge", "side"]).current_dir(&d).stdout(Stdio::null()).stderr(Stdio::null()).status();
         git(&d, &["mv", "old name.txt", "new name.txt"]);
         fs::write(d.join("été.txt"), "x").unwrap();
         fs::write(d.join("a.txt"), "two\n").unwrap();
