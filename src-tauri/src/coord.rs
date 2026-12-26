@@ -1130,6 +1130,8 @@ impl Worker {
 
     /// One pass of the thread at time `now`. Holds no lock while it reads a file or runs git.
     fn step(&mut self, gen: u64, now: i64) -> Flow {
+        // Taken at once: a clock started later would date what is read before the announcement that came just ahead of it.
+        let entered = now_ms();
         let sh = self.sh.clone();
         if sh.data.join("coordination.off").exists() {
             return Flow::Stop("killed");
@@ -1149,7 +1151,7 @@ impl Worker {
             *self = Worker { cfg_key: key, ..Worker::new(sh.clone()) };
             force = true;
         }
-        self.began = (now, now_ms());
+        self.began = (now, entered);
         if self.first == 0 {
             self.first = now;
         }
