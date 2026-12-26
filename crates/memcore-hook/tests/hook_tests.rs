@@ -5,8 +5,16 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = env!("CARGO_BIN_EXE_ai-interact-hook");
 
+/// Data folder of these tests: the secret of the command keys is never written in the real one.
+fn data() -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("hook-tests");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn run_hook(port: u16, input: &str) -> std::process::Output {
     let mut child = Command::new(EXE)
+        .env("AIINTERACT_DATA", data())
         .env("AIINTERACT_PORT", port.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -204,10 +212,27 @@ fn message_stays_and_other_keys_pass() {
 
 #[test]
 fn codex_launcher_filters_private_fields() {
+    a_named_agent_filters_private_fields("codex");
+}
+
+#[test]
+fn any_agent_may_name_itself() {
+    a_named_agent_filters_private_fields("some-ai_2");
+}
+
+#[test]
+fn agent_names_are_short_lowercase_words() {
+    use memcore_hook::filter::is_agent;
+    assert!(["codex", "gemini", "some-ai_2", &"a".repeat(24)].iter().all(|n| is_agent(n)));
+    assert!(["", "claude", "unknown", "Codex", "2ai", "a b", "a:b", "é", &"a".repeat(25)].iter().all(|n| !is_agent(n)));
+}
+
+fn a_named_agent_filters_private_fields(agent: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut child = Command::new(EXE)
-        .args(["--agent", "codex"])
+        .args(["--agent", agent])
+        .env("AIINTERACT_DATA", data())
         .env("AIINTERACT_PORT", port.to_string())
         .stdin(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(br#"{"hook_event_name":"SessionStart","session_id":"abcdefgh2","agent":"claude","source":"startup","message":"secret","prompt":"secret","tool_input":{"command":"secret"},"tool_response":"secret"}"#).unwrap();
@@ -224,7 +249,7 @@ fn codex_launcher_filters_private_fields() {
     stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
     assert!(child.wait().unwrap().success());
     let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(sent, serde_json::json!({"hook_event_name":"SessionStart","session_id":"abcdefgh2","agent":"codex","source":"startup"}));
+    assert_eq!(sent, serde_json::json!({"hook_event_name":"SessionStart","session_id":"abcdefgh2","agent":agent,"source":"startup"}));
 }
 
 // ---- refusals (503)
@@ -310,4 +335,53 @@ fn a_notification_leaves_as_a_category_never_as_text() {
     // Only a notification is read this way.
     let v = json(&received_body(r#"{"hook_event_name":"Stop","session_id":"s","message":"waiting for your input"}"#).unwrap());
     assert_eq!(v, serde_json::json!({"hook_event_name": "Stop", "session_id": "s"}));
+}
+
+// ---- shell commands
+
+#[test]
+fn a_command_leaves_as_words_and_keys_never_as_text() {
+    let run = |event: &str, command: &str| {
+        let input = serde_json::json!({"hook_event_name": event, "session_id": "s", "tool_name": "Bash", "tool_use_id": "t", "cwd": "C:/p",
+            "tool_input": {"command": command, "description": "PRIVATE-MARK"}, "tool_response": {"stdout": "PRIVATE-MARK"}, "error": "Exit code 1\nPRIVATE-MARK"});
+        let body = received_body(&input.to_string()).unwrap();
+        assert!(!body.contains("PRIVATE-MARK") && !body.contains("npm"), "{body}");
+        json(&body)["command"].clone()
+    };
+    let started = run("PreToolUse", "npm test -- PRIVATE-MARK");
+    let failed = run("PostToolUseFailure", "npm test -- PRIVATE-MARK");
+    assert_eq!(started["steps"][0]["kind"], "test");
+    assert_eq!((started["outcome"].as_str(), failed["outcome"].as_str()), (Some("pending"), Some("failed")));
+    assert_eq!(started["key"], failed["key"], "the same command, recognised by two relays");
+    assert_ne!(started["key"], run("PreToolUse", "npm test")["key"]);
+    assert_eq!(std::fs::read(data().join("relay.salt")).unwrap().len(), 32);
+}
+
+#[test]
+fn undo_keeps_the_file_only_when_it_is_on_and_stays_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, file) = (dir.path().join("data"), dir.path().join("a.txt"));
+    std::fs::write(&file, "before").unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();   // closed: nobody listens
+    let input = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "session_id": "s", "cwd": dir.path(),
+        "tool_input": {"file_path": file, "content": "after"}}).to_string();
+    let run = || {
+        let mut child = Command::new(EXE)
+            .env("AIINTERACT_PORT", port.to_string())
+            .env("AIINTERACT_DATA", &data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.code() == Some(0) && out.stdout.is_empty() && out.stderr.is_empty());
+    };
+    run();
+    assert!(!data.exists(), "off by default: nothing is written");
+    let store = memcore_hook::backup::Store::at(&data);
+    store.set_on(true).unwrap();
+    run();
+    assert_eq!(std::fs::read_dir(store.sessions()).unwrap().count(), 1);
 }

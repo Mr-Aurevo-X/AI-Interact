@@ -82,6 +82,7 @@
     });
   }
 
+  w.__AI_BROWSER__ = true; // the Coordination view is not offered in browser mode (the commands are not allowed there)
   w.__TAURI__ = { core: { invoke }, event: { listen } };
 
   // The compact page has a transparent background (desktop overlay); a browser tab needs a dark one.

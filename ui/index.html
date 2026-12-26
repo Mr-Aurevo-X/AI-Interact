@@ -9,32 +9,43 @@
 <link rel="stylesheet" href="engine/engine.css">
 <link rel="stylesheet" href="faces/faces.css">
 <link rel="stylesheet" href="faces/control.css">
+<link rel="stylesheet" href="verdict.css">
+<link rel="stylesheet" href="handover.css">
+<link rel="stylesheet" href="looping.css">
+<link rel="stylesheet" href="danger.css">
+<link rel="stylesheet" href="rules-panel.css">
 <link rel="stylesheet" href="full.css">
+<link rel="stylesheet" href="flat-map.css">
+<link rel="stylesheet" href="memory-sort.css">
+<link rel="stylesheet" href="undo-panel.css">
+<link rel="stylesheet" href="coordination.css">
+<link rel="stylesheet" href="resume-panel.css">
 </head>
 <body class="theme-void-glow frameless">
 <header class="tool-titlebar" data-tauri-drag-region>
   <div class="tool-title" data-tauri-drag-region>AI-Interact</div>
   <span id="brainState" class="mc-pill is-off" role="status" data-i18n-title="pill.offTitle"><i aria-hidden="true"></i><span id="brainText" data-i18n="pill.off">Not connected</span></span>
+  <span id="appVersion" class="mc-version" data-tauri-drag-region hidden></span>
   <div class="mc-top" role="toolbar" aria-label="Actions">
     <div class="mc-seg" role="group" aria-label="View">
       <button type="button" class="mc-segbtn is-on" id="btnBrain" aria-pressed="true" data-i18n="btn.brain" data-i18n-title="btn.brainTitle">Brain</button>
+      <button type="button" class="mc-segbtn" id="btnFlat" aria-pressed="false" data-i18n="btn.flat" data-i18n-title="btn.flatTitle">Map</button>
       <button type="button" class="mc-segbtn" id="btnFaces" aria-pressed="false" data-i18n="btn.faces" data-i18n-title="btn.facesTitle">Faces</button>
-    </div>
-    <div class="mc-seg" role="group" aria-label="Brain style" data-i18n-aria="seg.style">
-      <button type="button" class="mc-segbtn is-on" id="btnNeural" aria-pressed="true" data-i18n="style.neural" data-i18n-title="btn.neuralTitle">Neural</button>
-      <button type="button" class="mc-segbtn" id="btnCircuit" aria-pressed="false" data-i18n="style.circuit" data-i18n-title="btn.circuitTitle">Circuit</button>
-      <button type="button" class="mc-segbtn" id="btnHelix" aria-pressed="false" data-i18n="style.helix" data-i18n-title="btn.helixTitle">Helix</button>
-      <button type="button" class="mc-segbtn" id="btnSwarm" aria-pressed="false" data-i18n="style.swarm" data-i18n-title="btn.swarmTitle">Swarm</button>
+      <button type="button" class="mc-segbtn" id="btnCoord" aria-pressed="false" hidden data-i18n="btn.coord" data-i18n-title="btn.coordTitle">Coordination</button>
     </div>
     <button type="button" class="mc-btn" id="btnZen" aria-pressed="false" data-i18n="btn.zen" data-i18n-title="btn.zenTitle">Zen</button>
     <div class="mc-menuwrap">
       <button type="button" class="mc-btn mc-gear" id="btnMenu" aria-haspopup="menu" aria-expanded="false" aria-controls="mainMenu" data-i18n-title="btn.settings" data-i18n-aria="btn.settings">⚙<span class="mc-dot" id="menuDot" hidden></span></button>
       <div class="mc-menu" id="mainMenu" role="menu" hidden>
         <button type="button" role="menuitem" id="menuSettings" data-i18n="menu.settings">Settings…</button>
+        <button type="button" role="menuitem" id="menuResume" data-i18n="menu.resume" hidden>Where was I?</button>
         <button type="button" role="menuitem" id="menuFaces" data-i18n="menu.faces">Face styles…</button>
-        <button type="button" role="menuitem" id="menuStyle" data-i18n="menu.style">Next brain style (Neural / Circuit / Helix / Swarm)</button>
         <button type="button" role="menuitem" id="menuTools"><span data-i18n="menu.tools">Tools…</span> <span class="mc-badge" id="toolsBadge" hidden>0</span></button>
+        <button type="button" role="menuitem" id="menuProjects" data-i18n="menu.projects" hidden>Project health…</button>
+        <button type="button" role="menuitem" id="menuMyRules" data-i18n="menu.myrules">My rules…</button>
         <button type="button" role="menuitem" id="menuHealth"><span data-i18n="menu.health">Memory health…</span> <span class="mc-badge" id="healthBadge" hidden>0</span></button>
+        <button type="button" role="menuitem" id="menuCopy" data-i18n="menu.copy" hidden>Copy the memory…</button>
+        <button type="button" role="menuitem" id="menuUndo" data-i18n="menu.undo" hidden>Undo what the AI did…</button>
         <hr>
         <button type="button" role="menuitem" id="btnHooks" disabled>Hooks…</button>
         <button type="button" role="menuitem" id="btnBackfill" data-i18n="menu.backfill">Re-run catch-up</button>
@@ -43,17 +54,19 @@
     </div>
   </div>
   <div class="win-controls text" role="group" aria-label="Window">
-    <button type="button" class="win-btn" id="winMin" title="Minimize" aria-label="Minimize">min</button>
-    <button type="button" class="win-btn" id="winMax" title="Maximize" aria-label="Maximize">max</button>
-    <button type="button" class="win-btn win-close" id="winClose" title="Close" aria-label="Close">close</button>
+    <button type="button" class="win-btn" id="winMin" data-i18n-title="win.min" data-i18n-aria="win.min" title="Minimize" aria-label="Minimize">min</button>
+    <button type="button" class="win-btn" id="winMax" data-i18n-title="win.max" data-i18n-aria="win.max" title="Maximize" aria-label="Maximize">max</button>
+    <button type="button" class="win-btn win-close" id="winClose" data-i18n-title="win.close" data-i18n-aria="win.close" title="Close" aria-label="Close">close</button>
   </div>
 </header>
 
 <main class="shell mc-shell">
-  <section class="mc-map" id="mapSection" data-mood="rest" aria-label="Overview: code tree, Claude, memory spine (double-click the background: compact mode)">
+  <section class="mc-map" id="mapSection" data-mood="rest" aria-label="Overview: code tree, brain, memory spine (double-click the background: compact mode)">
     <canvas id="gl"></canvas>
     <div class="mc-glow" aria-hidden="true"></div>
     <div class="fb-board" id="facesBoard" aria-label="Faces board: drag a face to place it" hidden></div>
+    <div class="fm-board" id="flatBoard" hidden></div>
+    <div class="cb-host" id="coordBoard" data-i18n-aria="coord.board" aria-label="Coordination" hidden></div>
     <div class="mc-mood" id="mood" role="status" aria-live="polite"><i aria-hidden="true"></i><span id="moodText" data-i18n="mood.rest">Resting</span></div>
     <p class="mc-maphint" id="mapHint" hidden><span id="mapHintText"></span> <button type="button" class="mc-btn mc-empty-add" id="btnEmptyAdd" hidden data-i18n="code.addFolder">Add a code folder</button><button type="button" class="mc-btn mc-hint-ok" id="btnHintOk" data-i18n="hint.close">Got it</button></p>
     <div class="mc-mapbar">
@@ -91,17 +104,26 @@
     <section class="mc-pane" id="paneMemory" role="tabpanel" aria-labelledby="tabMemory" hidden>
       <div class="mc-tiles" id="memTiles"></div>
       <button type="button" class="mc-healthline" id="healthLine" hidden></button>
+      <div class="ms" id="memorySort"></div>
       <div class="mc-search">
         <input type="search" id="search" data-i18n-ph="mem.search" data-i18n-aria="mem.search" placeholder="Search memories: name, description, content" autocomplete="off" spellcheck="false" aria-label="Search">
-        <button type="button" class="mc-btn mc-recall" id="recallToggle" aria-pressed="false" title="Ask what Claude would recall: lights the matching memories and rules, nothing lit means a memory may be missing">What would Claude recall?</button>
+        <button type="button" class="mc-btn mc-recall" id="recallToggle" aria-pressed="false" data-i18n="recall.btn" data-i18n-title="recall.title">Try a question</button>
       </div>
       <div class="mc-filters">
-        <div class="mc-chips" id="typeFilters" aria-label="Filter by type"></div>
-        <div class="mc-chips" id="projectFilters" aria-label="Filter by project"></div>
+        <div class="mc-chips" id="typeFilters" data-i18n-aria="chip.types" aria-label="Filter by type"></div>
+        <details class="mc-fold" id="projectBox">
+          <summary><span data-i18n="mem.projects">Projects</span><span class="mc-fold-n" id="projectCount"></span></summary>
+          <div class="mc-chips" id="projectFilters" data-i18n-aria="chip.projects" aria-label="Filter by project"></div>
+        </details>
       </div>
       <div class="mc-results" id="results" hidden></div>
-      <h2 data-i18n="mem.latest">Latest memories</h2>
-      <div class="mc-latest" id="latest"></div>
+      <details class="mc-fold" id="latestBox">
+        <summary><span data-i18n="mem.latest">Latest memories</span></summary>
+        <div class="mc-latest" id="latest"></div>
+      </details>
+      <button type="button" class="mc-btn mc-copy-link" id="btnCopyMemory" data-i18n="copy.link" hidden>Take the memory to another PC…</button>
+      <h2 data-i18n="weight.title">Read before your first message</h2>
+      <div class="mc-weight" id="weight"></div>
     </section>
 
     <section class="mc-pane" id="paneCode" role="tabpanel" aria-labelledby="tabCode" hidden>
@@ -125,6 +147,22 @@
       <div id="tools"></div>
     </section>
 
+    <section class="mc-pane mc-projects" id="paneProjects" role="tabpanel" hidden>
+      <div id="projects"></div>
+    </section>
+
+    <section class="mc-pane mc-undo" id="paneUndo" role="tabpanel" hidden>
+      <div id="undo"></div>
+    </section>
+
+    <section class="mc-pane mc-resume" id="paneResume" role="tabpanel" hidden>
+      <div id="resume"></div>
+    </section>
+
+    <section class="mc-pane mr" id="paneMyRules" role="tabpanel" hidden>
+      <div id="myRules"></div>
+    </section>
+
     <section class="mc-pane mc-faces" id="paneFaces" role="tabpanel" hidden></section>
 
     <section class="mc-pane mc-settings" id="paneSettings" role="tabpanel" hidden>
@@ -135,35 +173,53 @@
         <label><span data-i18n="set.theme">Theme</span>
           <select class="mc-select" id="themeSelect"><option value="neon" data-i18n="theme.neon">Neon</option><option value="soft" data-i18n="theme.soft">Soft</option></select></label>
         <label><span data-i18n="set.style">Brain style</span>
-          <select class="mc-select" id="styleSelect"><option value="neural" data-i18n="style.neural">Neural</option><option value="circuit" data-i18n="style.circuit">Circuit</option><option value="helix" data-i18n="style.helix">Helix</option><option value="swarm" data-i18n="style.swarm">Swarm</option></select></label>
+          <select class="mc-select" id="styleSelect"><option value="neural" data-i18n="style.neural">Neural</option><option value="strings" data-i18n="style.strings">Strings</option><option value="atom" data-i18n="style.atom">Atom</option><option value="tokamak" data-i18n="style.tokamak">Tokamak</option></select></label>
+        <label title="Hidden names still show when you point at a project." data-i18n-title="names.hint"><span data-i18n="set.names">Names on the map</span>
+          <select class="mc-select" id="namesSelect"><option value="all" data-i18n="names.all">Projects and folders</option><option value="projects" data-i18n="names.projects">Projects only</option><option value="none" data-i18n="names.none">Hidden</option></select></label>
+        <label title="30 images per second, no turning on its own, a lighter halo, and a still picture when nothing happens. Colors, waves and names stay." data-i18n-title="effects.hint"><span data-i18n="set.effects">Reduced effects</span>
+          <input type="checkbox" id="reducedBox"></label>
         <label title="Auto uses the model of the session, or the size at which Claude Code last compacted it. Unknown: tokens only." data-i18n-title="ctxLimit.hint"><span data-i18n="set.ctxLimit">Context limit</span>
           <select class="mc-select" id="ctxLimitSelect"><option value="auto" data-i18n="ctxLimit.auto">Auto (model or learned)</option><option value="200k">200k</option><option value="1m">1M</option></select></label>
-        <label title="A desktop notification when a session starts waiting for you and no AI-Interact window has focus."><span>Notify when a session waits</span>
+        <label title="A desktop notification when a session starts waiting for you and no AI-Interact window has focus." data-i18n-title="set.notifyTitle"><span data-i18n="set.notify">Notify when a session waits</span>
           <input type="checkbox" id="notifyWaitBox"></label>
+        <label title="A desktop notification when a session has used 80 % of its context, then 90 %, and no AI-Interact window has focus." data-i18n-title="set.notifyCtxTitle"><span data-i18n="set.notifyCtx">Notify when the context is nearly full</span>
+          <input type="checkbox" id="notifyCtxBox"></label>
+        <label title="A command that can delete many things at once (a whole folder, a wildcard, a Git reset). Nothing is blocked." data-i18n-title="set.danger.wideDeleteTitle"><span data-i18n="set.danger.wideDelete">Warn: many files can be deleted</span>
+          <input type="checkbox" id="dangerWideDeleteBox"></label>
+        <label title="Also tell when a single file or a rebuilt folder is deleted. This happens often in ordinary work." data-i18n-title="set.danger.deleteTitle"><span data-i18n="set.danger.delete">Warn: any other deletion</span>
+          <input type="checkbox" id="dangerDeleteBox"></label>
+        <label title="A command that pushes, publishes or deploys." data-i18n-title="set.danger.pushTitle"><span data-i18n="set.danger.push">Warn: sent online</span>
+          <input type="checkbox" id="dangerPushBox"></label>
+        <label title="Files the AI writes outside the folder its session started in. Temporary folders and the AI's own folders are not told." data-i18n-title="set.danger.outsideTitle"><span data-i18n="set.danger.outside">Warn: written outside the project</span>
+          <input type="checkbox" id="dangerOutsideBox"></label>
+        <label title="Files that say what an AI may do: its settings, its hooks, its connections." data-i18n-title="set.danger.aiSettingsTitle"><span data-i18n="set.danger.aiSettings">Warn: AI settings changed</span>
+          <input type="checkbox" id="dangerAiSettingsBox"></label>
       </div>
-      <h2>Code folders</h2>
-      <p class="mc-hint">Folders whose files grow the brain. Paste a path and press Add.</p>
+      <h2 data-i18n="set.folders">Code folders</h2>
+      <p class="mc-hint" data-i18n="set.foldersHint">Folders whose files grow the brain. Paste a path and press Add.</p>
       <ul class="mc-roots" id="setRoots"></ul>
       <form class="mc-set-form" id="rootForm">
-        <input type="text" id="rootInput" placeholder="Path to a code folder" aria-label="Code folder path" autocomplete="off" spellcheck="false">
-        <button type="submit" class="mc-btn" id="btnRootAdd">Add</button>
+        <input type="text" id="rootInput" data-i18n-ph="set.folderPh" data-i18n-aria="set.folderPh" placeholder="Path to a code folder" aria-label="Code folder path" autocomplete="off" spellcheck="false">
+        <button type="submit" class="mc-btn" id="btnRootAdd" data-i18n="set.add">Add</button>
       </form>
       <div class="mc-set-notes" id="rootNotes" role="status"></div>
-      <h2>Mascot</h2>
-      <p class="mc-hint">Drawn at the base of the brain. A custom file is a png, gif, svg, webp or json sprite, 2 MB at most.</p>
-      <select class="mc-select" id="mascotSelect" aria-label="Mascot"></select>
+      <h2 data-i18n="copy.title" id="copyTitle">Take the memory to another PC</h2>
+      <div class="mc-copy" id="memoryCopy"></div>
+      <h2 data-i18n="set.mascot">Mascot</h2>
+      <p class="mc-hint" data-i18n="set.mascotHint">Drawn at the base of the brain. A custom file is a png, gif, svg, webp or json sprite, 2 MB at most.</p>
+      <select class="mc-select" id="mascotSelect" data-i18n-aria="set.mascot" aria-label="Mascot"></select>
       <form class="mc-set-form" id="mascotForm" hidden>
-        <input type="text" id="mascotPath" placeholder="Path to the mascot file" aria-label="Mascot file path" autocomplete="off" spellcheck="false">
-        <button type="submit" class="mc-btn" id="btnMascotApply">Apply</button>
+        <input type="text" id="mascotPath" data-i18n-ph="set.mascotPh" data-i18n-aria="set.mascotPh" placeholder="Path to the mascot file" aria-label="Mascot file path" autocomplete="off" spellcheck="false">
+        <button type="submit" class="mc-btn" id="btnMascotApply" data-i18n="set.apply">Apply</button>
       </form>
       <p class="mc-set-error" id="mascotError" role="alert" hidden></p>
-      <h2>Memories shown</h2>
-      <p class="mc-hint">Anything unchecked disappears from the map and the results, and stays hidden at the next launch.</p>
-      <h3>Types</h3>
+      <h2 data-i18n="set.shown">Memories shown</h2>
+      <p class="mc-hint" data-i18n="set.shownHint">Anything unchecked disappears from the map and the results, and stays hidden at the next launch.</p>
+      <h3 data-i18n="set.types">Types</h3>
       <div class="mc-set-list" id="setTypes"></div>
-      <h3>Projects</h3>
+      <h3 data-i18n="set.projects">Projects</h3>
       <div class="mc-set-list" id="setProjects"></div>
-      <button type="button" class="mc-btn" id="btnShowAll">Show all</button>
+      <button type="button" class="mc-btn" id="btnShowAll" data-i18n="set.showAll">Show all</button>
     </section>
   </aside>
 </main>
@@ -178,7 +234,7 @@
     <h2 id="modalTitle"></h2>
     <div id="modalBody"></div>
     <div class="mc-modal-actions">
-      <button type="button" class="mc-btn" id="modalCancel">Cancel</button>
+      <button type="button" class="mc-btn" id="modalCancel" data-i18n="ask.cancel">Cancel</button>
       <button type="button" class="mc-btn is-accent" id="modalOk">Confirm</button>
     </div>
   </div>

@@ -1,6 +1,6 @@
 // Which agent a session belongs to, as shown in the views: the name badge, and names that tell sessions apart.
 import { normFolder } from './catalog.js';
-import { agentLabel, agentOf, suffixes } from '../session-key.js';
+import { agentLabel, agentOf, badgeColor, suffixes } from '../session-key.js';
 
 /** Session id -> name to show. Sessions of one folder (or, without a folder, of one name) get ` · <end of id>`. */
 export function displayNames(sessions) {
@@ -25,6 +25,7 @@ export const withAgent = (id, name) => [agentLabel(id), name].filter(Boolean).jo
 export function paintAgent(el, id) {
   const a = agentOf(id);
   el.className = `agent-badge${a ? ` is-${a}` : ''}`;
+  if (el.style) el.style.color = badgeColor(a);
   el.textContent = agentLabel(id);
   el.hidden = !a;
   return el;

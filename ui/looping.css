@@ -1,0 +1,11 @@
+/* "Going in circles": mark on the face and block on the session card. Its own sign: colour is never alone. */
+.lp, .lp-mark { --lp: #ff9f5a; }
+.ctl-badges > .lp-mark { color: var(--lp); min-width: 8px; text-align: center; font-weight: 800; }
+.lp { margin: 0 0 8px; padding: 7px 9px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--lp) 45%, transparent); background: color-mix(in srgb, var(--lp) 8%, transparent); }
+.lp-head { display: flex; align-items: center; gap: 7px; color: var(--lp); font-size: .86rem; }
+.lp-sign { flex: none; width: 17px; height: 17px; border-radius: 50%; border: 1px solid currentColor; font-weight: 800; font-size: .72rem; line-height: 16px; text-align: center; }
+.lp-sum { margin: 4px 0 0; line-height: 1.4; overflow-wrap: anywhere; }
+.lp-note, .lp-facts { color: var(--muted); }
+.lp-note { margin: 4px 0 0; line-height: 1.4; }
+.lp ul { margin: 6px 0 0; padding-left: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.lp .ctl-actions { margin-top: 8px; }

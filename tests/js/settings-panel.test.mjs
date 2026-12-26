@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rootsView, cleanPathInput, mascotChoice, mascotValueFor, EMPTY_HINT, EMPTY_ACTION } from '../../ui/settings-view.js';
+import { rootsView, cleanPathInput, mascotChoice, mascotValueFor } from '../../ui/settings-view.js';
+import { STRINGS } from '../../ui/i18n.js';
+import { readFileSync } from 'node:fs';
 
 test('rootsView: no roots means empty state with the hint', () => {
   assert.deepEqual(rootsView({ codeRoots: [] }), { roots: [], empty: true });
@@ -37,6 +39,13 @@ test('mascotValueFor maps the select to the set_mascot argument', () => {
 });
 
 test('empty-state wording', () => {
-  assert.equal(EMPTY_HINT, 'Add a code folder in Settings to grow the brain.');
-  assert.equal(EMPTY_ACTION, 'Add a code folder');
+  assert.equal(STRINGS.en['hint.empty'], 'Add a code folder in Settings to grow the brain.');
+  assert.equal(STRINGS.en['code.addFolder'], 'Add a code folder');
+});
+
+test('every translation key named in index.html exists, and no Settings heading is left untranslated', () => {
+  const html = readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  for (const [, key] of html.matchAll(/data-i18n(?:-title|-aria|-ph)?="([^"]+)"/g)) assert.ok(Object.hasOwn(STRINGS.en, key), key);
+  const pane = html.slice(html.indexOf('id="paneSettings"'), html.indexOf('</aside>'));
+  assert.deepEqual(pane.match(/<(?:h2|h3|p class="mc-hint")>[^<]+/g), null);
 });

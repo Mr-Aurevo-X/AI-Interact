@@ -5,7 +5,8 @@
 //
 //   const B = createBrainDeco(THREE, { glowMap, pxRatio });  scene.add(B.object3d);
 //   B.flashHub(color) ; B.update(dt, t, act) -> busy? ; B.dispose()
-import { BRAIN_C, BRAIN_HUB, STEM, brainSurface } from './brain-layout.js';
+import { BRAIN_C, BRAIN_HUB, STEM, brainSurface, brainFold } from './brain-layout.js';
+import { brainDepthGLSL, shadeByDepth } from './depth-shade.js';
 import { releaseAfterUpload } from './body.js';
 
 function rng(a) { return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -19,6 +20,8 @@ export function createBrainDeco(THREE, { glowMap, withDust = true, lite = false 
   const pointsMat = (size, opacity = 0.85) => new THREE.PointsMaterial({ size, vertexColors: true, map: glowMap, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending });
   const C = new THREE.Vector3(BRAIN_C.x, BRAIN_C.y, BRAIN_C.z), HUB = new THREE.Vector3(BRAIN_HUB.x, BRAIN_HUB.y, BRAIN_HUB.z);
   const col = new THREE.Color(), d = new THREE.Vector3();
+  // folds: gyri brighter, sulci darker, so the cortex reads as a relief
+  const relief = (x, y, z) => { const g = Math.max(-1, Math.min(1, brainFold(x, y, z) * 1.8)); return g > 0 ? 1 + g * 0.75 : 1 + g * 0.6; };
 
   // floating dust (NC)
   if (withDust) {
@@ -37,9 +40,9 @@ export function createBrainDeco(THREE, { glowMap, withDust = true, lite = false 
       const k = R() < 0.8 ? 0.96 + R() * 0.05 : 0.6 + R() * 0.35;
       const x = C.x + d.x * s * k, y = C.y + d.y * s * k, z = C.z + d.z * s * k;
       p[i * 3] = pts[i * 3] = x; p[i * 3 + 1] = pts[i * 3 + 1] = y; p[i * 3 + 2] = pts[i * 3 + 2] = z;
-      col.copy(pal[Math.floor(R() * pal.length)]).multiplyScalar(0.14 + R() * 0.36); col.toArray(c, i * 3);
+      col.copy(pal[Math.floor(R() * pal.length)]).multiplyScalar((0.14 + R() * 0.36) * relief(x, y, z)); col.toArray(c, i * 3);
     }
-    add(staticGeo([['position', p, 3], ['color', c, 3]]), pointsMat(lite ? 4.2 : 3.2), THREE.Points);
+    add(staticGeo([['position', p, 3], ['color', c, 3]]), shadeByDepth(pointsMat(lite ? 4.2 : 3.2)), THREE.Points);
   }
   const at = (i, out) => out.set(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
   // neural web
@@ -49,10 +52,13 @@ export function createBrainDeco(THREE, { glowMap, withDust = true, lite = false 
       at(Math.floor(R() * N), a); let found = false;
       for (let k = 0; k < 24; k++) { at(Math.floor(R() * N), q); const dd = a.distanceTo(q); if (dd > 6 && dd < 46) { b.copy(q); found = true; break; } }
       if (!found) b.copy(a).add(q.set(R() - 0.5, R() - 0.5, R() - 0.5).multiplyScalar(30));
+      // an end thrown outside the brain comes back onto its surface: no stray hairs around the silhouette
+      d.copy(b).sub(C); const out = d.length(), lim = brainSurface(d.x / out, d.y / out, d.z / out); if (out > lim) b.copy(C).addScaledVector(d, lim * 0.98 / out);
       lp.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
-      col.set('#5aa8ff').multiplyScalar(0.06 + R() * 0.18); lc.set([col.r, col.g, col.b, col.r, col.g, col.b], i * 6);
+      col.set('#5aa8ff').multiplyScalar(0.06 + R() * 0.18); const ra = relief(a.x, a.y, a.z), rb = relief(b.x, b.y, b.z);
+      lc.set([col.r * ra, col.g * ra, col.b * ra, col.r * rb, col.g * rb, col.b * rb], i * 6);
     }
-    add(staticGeo([['position', lp, 3], ['color', lc, 3]]), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }), THREE.LineSegments);
+    add(staticGeo([['position', lp, 3], ['color', lc, 3]]), shadeByDepth(new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending })), THREE.LineSegments);
   }
   // flickering lightning: 40 merged lines, opacity computed in the shader (phase, per-line speed)
   const fibU = { uTime: { value: 0 }, uAct: { value: 0 } };
@@ -69,8 +75,8 @@ export function createBrainDeco(THREE, { glowMap, withDust = true, lite = false 
       }
     }
     add(staticGeo([['position', lp, 3], ['aF', la, 2]]), new THREE.ShaderMaterial({ uniforms: fibU, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: `uniform float uTime; uniform float uAct; attribute vec2 aF; varying float vO;
-        void main(){ float v=sin(uTime*aF.y*3.+aF.x); vO=max(0.,v-.8)*2.5*(.5+uAct*.7); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      vertexShader: `uniform float uTime; uniform float uAct; ${brainDepthGLSL()} attribute vec2 aF; varying float vO;
+        void main(){ float v=sin(uTime*aF.y*3.+aF.x); vO=max(0.,v-.8)*2.5*(.5+uAct*.7); vec4 mv=modelViewMatrix*vec4(position,1.); vO*=brainDepth(mv.xyz); gl_Position=projectionMatrix*mv; }`,
       fragmentShader: `varying float vO; void main(){ if(vO<=0.) discard; gl_FragColor=vec4(vec3(.52,.79,1.)*vO,1.); }` }), THREE.LineSegments);
   }
   // brainstem glow (from the agent to the hub)
@@ -129,5 +135,6 @@ export function createBrainDeco(THREE, { glowMap, withDust = true, lite = false 
   }
   function dispose() { for (const g of geos) g.dispose(); for (const m of mats) m.dispose(); }
   const vertexCount = () => geos.reduce((s, g) => s + (g.attributes.position?.count || 0), 0);
-  return { object3d: root, flashHub, update, dispose, vertexCount };
+  // glowCap: where the cord, the optic nerves and the hippocampi cross, the light keeps its hue instead of going white
+  return { object3d: root, flashHub, update, dispose, vertexCount, glowCap: lite ? { knee: 0.75, cap: 1.25 } : { knee: 0.5, cap: 0.95 } };
 }

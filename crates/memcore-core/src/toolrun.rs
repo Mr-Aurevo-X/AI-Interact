@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// How long the output threads are waited for once the process is killed (a grandchild may hold the pipes).
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// The same after a normal end: long enough to read what is left on a slow computer.
+const LEFT_BEHIND_GRACE: Duration = Duration::from_secs(10);
 
 /// Where a run is: process `step` of `steps` (1-based), files read so far and the last one (gitleaks only).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -42,24 +44,83 @@ struct Outcome {
     stopped: bool,
 }
 
-fn drain(mut r: impl Read + Send + 'static) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
+/// What a pipe gave so far. `closed` disconnects when nothing more can come.
+struct Pipe {
+    /// `None` once taken: what comes later is read and dropped.
+    text: Arc<Mutex<Option<Vec<u8>>>>,
+    closed: mpsc::Receiver<()>,
+}
+
+impl Pipe {
+    /// The output, once the pipe is closed or at `until`: a process left behind may hold it for hours.
+    fn take(self, until: Instant) -> Vec<u8> {
+        let _ = self.closed.recv_timeout(until.saturating_duration_since(Instant::now()));
+        self.text.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+    }
+}
+
+fn drain(mut r: impl Read + Send + 'static) -> Pipe {
+    let (tx, closed) = mpsc::channel::<()>();
+    let text = Arc::new(Mutex::new(Some(Vec::new())));
+    let kept = text.clone();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = r.read_to_end(&mut buf);
-        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        let _open = tx;
+        let mut buf = [0u8; 16 << 10];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(t) = kept.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        t.extend_from_slice(&buf[..n]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
     });
-    rx
+    Pipe { text, closed }
+}
+
+/// A line as its program wrote it: UTF-8, else the code page of the Windows consoles (PowerShell 5.1 on a pipe).
+fn console_text(line: &[u8]) -> String {
+    match std::str::from_utf8(line) {
+        Ok(s) => s.to_string(),
+        Err(_) => from_console_page(line).unwrap_or_else(|| String::from_utf8_lossy(line).into_owned()),
+    }
+}
+
+#[cfg(windows)]
+fn from_console_page(b: &[u8]) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(page: u32, flags: u32, src: *const u8, len: i32, out: *mut u16, size: i32) -> i32;
+    }
+    const CP_OEMCP: u32 = 1;
+    let len = i32::try_from(b.len()).ok()?;
+    // SAFETY: both calls get pointers with the exact lengths of live buffers; a null output with size 0 only asks for the size.
+    let size = unsafe { MultiByteToWideChar(CP_OEMCP, 0, b.as_ptr(), len, std::ptr::null_mut(), 0) };
+    let mut out = vec![0u16; usize::try_from(size).ok().filter(|n| *n > 0)?];
+    let n = unsafe { MultiByteToWideChar(CP_OEMCP, 0, b.as_ptr(), len, out.as_mut_ptr(), size) };
+    out.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
+    Some(String::from_utf16_lossy(&out))
+}
+
+#[cfg(not(windows))]
+fn from_console_page(_b: &[u8]) -> Option<String> {
+    None
 }
 
 /// Reads the error output line by line. gitleaks: only the scanned path of trace lines is used, nothing is
 /// kept (its output may hold secrets). Other tools: kept up to `MAX_RAW` bytes, the rest is read and dropped.
-fn drain_err(r: impl Read + Send + 'static, gitleaks: bool, seen: Arc<Mutex<Seen>>) -> mpsc::Receiver<String> {
-    let (tx, rx) = mpsc::channel();
+fn drain_err(r: impl Read + Send + 'static, gitleaks: bool, seen: Arc<Mutex<Seen>>) -> Pipe {
+    let (tx, closed) = mpsc::channel::<()>();
+    let text = Arc::new(Mutex::new(Some(Vec::new())));
+    let out = text.clone();
     std::thread::spawn(move || {
+        let _open = tx;
         let mut reader = BufReader::new(r);
         let mut line = Vec::new();
-        let mut kept: Vec<u8> = Vec::new();
         loop {
             line.clear();
             match reader.read_until(b'\n', &mut line) {
@@ -73,13 +134,12 @@ fn drain_err(r: impl Read + Send + 'static, gitleaks: bool, seen: Arc<Mutex<Seen
                     s.current = Some(p);
                     s.dirty = true;
                 }
-            } else if kept.len() <= MAX_RAW {
-                kept.extend_from_slice(&line);
+            } else if let Some(kept) = out.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|k| k.len() <= MAX_RAW) {
+                kept.extend_from_slice(console_text(&line).as_bytes());
             }
         }
-        let _ = tx.send(String::from_utf8_lossy(&kept).into_owned());
     });
-    rx
+    Pipe { text, closed }
 }
 
 /// Kills the process and, on Windows, the processes it started (`taskkill /T`, no shell).
@@ -156,12 +216,9 @@ fn run_one(command: &str, argv: &[String], cwd: &Path, gitleaks: bool, ctx: &mut
             Err(e) => return Err(format!("cannot wait for {command}: {e}")),
         }
     };
-    // A finished process closes its pipes; a killed one may leave them to a grandchild: wait a little only.
-    let (stdout, stderr) = if timed_out || stopped {
-        (out.recv_timeout(DRAIN_GRACE).unwrap_or_default(), err.recv_timeout(DRAIN_GRACE).unwrap_or_default())
-    } else {
-        (out.recv().unwrap_or_default(), err.recv().unwrap_or_default())
-    };
+    // A finished process closes its pipes, unless something it started goes on and holds them: never wait for that one.
+    let until = Instant::now() + if timed_out || stopped { DRAIN_GRACE } else { LEFT_BEHIND_GRACE };
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.take(until)).into_owned(), String::from_utf8_lossy(&err.take(until)).into_owned());
     ctx.maybe_send(false);
     Ok(Outcome { stdout, stderr, code, timed_out, stopped })
 }

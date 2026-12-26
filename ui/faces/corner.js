@@ -3,6 +3,10 @@
 import { mountFace, faceFor } from './catalog.js';
 import { paintBadges } from './card.js';
 import { displayNames, paintAgent } from './agent.js';
+import { detailText } from './control.js';
+import { paintVerdict } from '../verdict.js';
+import { paintLoop } from '../looping.js';
+import { paintDanger } from '../danger.js';
 
 /** Sessions (already sorted) + settings -> what to draw. Same-folder sessions get ` · <end of id>`. */
 export function cornerModel(sessions, settings) {
@@ -19,6 +23,9 @@ export function cornerModel(sessions, settings) {
     detail: s.detail ?? '',
     subagents: s.subagents ?? 0,
     urgent: s.state === 'wait' || s.state === 'error',
+    verdict: s.verdict ?? null,
+    looping: s.looping ?? null,
+    danger: s.danger ?? [],
   }));
 }
 
@@ -45,9 +52,13 @@ export function renderCorner(box, model, mounted, opts = {}) {
     }
     m.cell.classList.toggle('is-urgent', e.urgent);
     m.cell.dataset.id = e.id;
-    paintBadges(m.cell, opts.badges?.get(e.id));
+    paintBadges(m.cell, opts.badges?.get(e.id), opts.t);
+    paintVerdict(m.cell, e, opts.t);
+    paintLoop(m.cell, e, opts.t);
+    paintDanger(m.cell, e, opts.t);
     m.name.textContent = e.name; m.name.title = e.name;
-    m.detail.textContent = e.detail; m.detail.title = e.detail;
+    const detail = detailText(e.detail, opts.t);
+    m.detail.textContent = detail; m.detail.title = detail;
     m.handle.set(e.state, e.subagents);
     if (box.children[i] !== m.cell) box.insertBefore(m.cell, box.children[i] ?? null);
   });

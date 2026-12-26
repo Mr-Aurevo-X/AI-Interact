@@ -13,13 +13,13 @@ import { RenderPass } from '../vendor/three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from '../vendor/three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from '../vendor/three/addons/postprocessing/ShaderPass.js';
+import { createPace } from './pace.js';
 import { createMascot } from './mascot.js';
 import { easeInOut, frameSphere } from './nav-math.js';
 
 export const DEFAULT_PALETTE = { cyan: '#00e5ff', orange: '#ff8a1f', green: '#39ff88', violet: '#b84dff', grey: '#8a8f98' };
 const KIND_KEY = { recall: 'cyan', write: 'orange', create: 'green', delete: 'grey' };
 const IDLE_MS = 10000;            // no pulse for 10 s -> idle mode
-const FPS_ACTIVE = 60, FPS_IDLE = 15;
 const EVENT_LABEL_MS = 4000;
 const MAX_FX = 96;                // cap on live effects (the oldest are freed)
 const ORPHAN_RANK = 3;            // fixed rank of nodes whose group is unknown
@@ -100,7 +100,8 @@ export function createEngine(canvas, opts = {}) {
   camera.position.set(...HOME_POS);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true; controls.dampingFactor = 0.06;
-  controls.autoRotate = true; controls.autoRotateSpeed = 0.35;
+  const pace = createPace(opts.reduced);
+  controls.autoRotate = !pace.reduced; controls.autoRotateSpeed = 0.35;
   controls.minDistance = 60; controls.maxDistance = 2200;
   // full mode: zoom toward the cursor, right click = pan; compact: no flight or panning
   controls.enablePan = !transparent; controls.zoomToCursor = !transparent;
@@ -675,7 +676,7 @@ export function createEngine(canvas, opts = {}) {
   const renderTimes = [];
   const clock = new THREE.Clock(); let clockT = 0;
   function markActive() { lastActive = performance.now(); wake(); }
-  function requestRender() { needRender = true; wake(); }
+  function requestRender() { needRender = true; pace.touch(performance.now()); wake(); }
   function isPaused() { return destroyed || fpsMode === 'paused' || document.hidden; }
   function currentMode(now) {
     if (isPaused()) return 'paused';
@@ -687,30 +688,35 @@ export function createEngine(canvas, opts = {}) {
     raf = 0;
     if (isPaused()) return;
     raf = requestAnimationFrame(loop);
-    const interval = 1000 / (currentMode(now) === 'active' ? FPS_ACTIVE : FPS_IDLE);
+    const beat = pace.step(now, currentMode(now) === 'active'), interval = 1000 / beat.fps;
     if (now < nextDue - 2 && !needRender) return;
     nextDue = Math.max(nextDue + interval, now + interval * 0.5);
     needRender = false;
-    frame(now);
+    frame(now, beat.motion);
+    if (beat.still && !needRender) stop();       // reduced effects: nothing more is drawn until the next wake()
     renderTimes.push(now); while (renderTimes.length && now - renderTimes[0] > 2000) renderTimes.shift();
   }
   const onVisibility = () => { if (document.hidden) stop(); else wake(); };
   document.addEventListener('visibilitychange', onVisibility);
   function setFps(mode) { fpsMode = mode === 'paused' ? 'paused' : 'auto'; if (fpsMode === 'paused') stop(); else wake(); }
 
-  function frame(now) {
-    const dt = Math.min(clock.getDelta(), 0.1); clockT += dt; const t = clockT;
+  /** Reduced effects: fewer frames, no turning on its own, a lighter halo, and a still scene at rest (pace.js). */
+  function setReduced(on) { if (destroyed || !pace.set(on)) return; if (pace.reduced) controls.autoRotate = false; else lastInteract = -1e9; requestRender(); }
+
+  // `motion` slows down what moves on its own; what fades or grows keeps the real time
+  function frame(now, motion = 1) {
+    const dt = Math.min(clock.getDelta(), 0.1), md = dt * motion; clockT += md; const t = clockT;
     // core dynamics
     activity *= Math.exp(-dt * 0.55); coreFlash *= Math.exp(-dt * 3.5);
     const act = Math.min(1, activity);
     if (activity < 0.15) targetCoreColor.lerp(IDLE_COLOR, Math.min(1, dt * 0.8));
     coreColor.lerp(targetCoreColor, Math.min(1, dt * 6));
-    mascot.update(dt, act);
+    mascot.update(md, act);
     coreGlow.visible = mascot.drawn;
     coreGlow.material.opacity = 0.05 + act * 0.07 + coreFlash * 0.12; coreGlow.scale.setScalar(130 + act * 30 + coreFlash * 30);
-    rings.forEach((r) => { r.rotation.z += dt * r.userData.speed * (1 + activity * 2); if (r.material.color) r.material.color.copy(coreColor); });
-    rings[rings.length - 1].rotation.y += dt * 0.05;
-    bloom.strength = 0.85 + act * 0.3 + coreFlash * 0.2;
+    rings.forEach((r) => { r.rotation.z += md * r.userData.speed * (1 + activity * 2); if (r.material.color) r.material.color.copy(coreColor); });
+    rings[rings.length - 1].rotation.y += md * 0.05;
+    bloom.strength = pace.halo * (0.85 + act * 0.3 + coreFlash * 0.2);
 
     // grid
     gridMat.uniforms.uTime.value = t;
@@ -719,7 +725,7 @@ export function createEngine(canvas, opts = {}) {
     gridMat.uniforms.uWaves.value.forEach((v, i) => v.set(waves[i] ? waves[i].r : 0, waves[i] ? waves[i].s : 0));
 
     // ring, satellites, nodes, effects
-    ringGroup.rotation.y += dt * 0.04;
+    ringGroup.rotation.y += md * 0.04;
     for (const r of ringItems.values()) { r.flash = Math.max(0, r.flash - dt * 0.8); r.sprite.material.opacity = 0.55 + r.flash * 0.45; r.sprite.scale.setScalar(10 + r.flash * 14); }
     placeSatellites(t);
     nodeMat.uniforms.uTime.value = t;
@@ -730,7 +736,7 @@ export function createEngine(canvas, opts = {}) {
     fx.unshift(...alive); while (fx.length > MAX_FX) fx.shift().dispose();
     if (highlighted) { const nd = nodeIndex.get(highlighted); hlRing.position.copy(nd.pos); hlRing.quaternion.copy(camera.quaternion); hlRing.scale.setScalar(9 + nd.size * 3 + Math.sin(t * 4) * 1.5); }
 
-    if (!controls.autoRotate && !flight && !highlighted && now - lastInteract > 7000) controls.autoRotate = true;
+    if (!controls.autoRotate && !pace.reduced && !flight && !highlighted && now - lastInteract > 7000) controls.autoRotate = true;
     controls.autoRotateSpeed = 0.35 + act * 0.6;
     stepFlight(dt);
     controls.update();
@@ -774,6 +780,6 @@ export function createEngine(canvas, opts = {}) {
     labelsEl.remove(); labels.clear();
   }
 
-  return { setMascot, setGraph, setRing, lightRing, setSatellites, pulse, highlight, onPick, offPick, setLabels, setFps, debug, destroy,
+  return { setMascot, setGraph, setRing, lightRing, setSatellites, pulse, highlight, onPick, offPick, setLabels, setFps, setReduced, debug, destroy,
     flyTo, frameGroup, recenter, setHoverLabels, onHover };
 }

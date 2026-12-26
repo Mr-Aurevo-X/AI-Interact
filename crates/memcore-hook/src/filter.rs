@@ -1,6 +1,8 @@
 //! Allow-list for the hook payload: only these keys leave the relay.
-//! Command text, file contents, tool responses, transcript paths and notification texts are never forwarded.
+//! Command text, file contents, tool responses, transcript paths and notification texts are never forwarded:
+//! of a shell command, only what `command::summary` makes of it leaves (fixed words and an opaque key).
 
+use crate::command;
 use serde_json::{Map, Value};
 
 /// How much of a notification is looked at.
@@ -35,6 +37,11 @@ fn is_word(s: &str) -> bool {
 /// Returns the JSON body to send, or `None` when nothing must be sent (not a JSON object,
 /// or no allowed key present).
 pub fn filter(raw: &[u8]) -> Option<Vec<u8>> {
+    filter_with(raw, command::install_salt)
+}
+
+/// `filter`, with the secret of the command keys given by the caller.
+pub fn filter_with(raw: &[u8], salt: impl FnOnce() -> Option<[u8; 32]>) -> Option<Vec<u8>> {
     let input: Value = serde_json::from_slice(raw).ok()?;
     if !input.is_object() {
         return None;
@@ -62,8 +69,24 @@ pub fn filter(raw: &[u8]) -> Option<Vec<u8>> {
     {
         out.insert("notification_type".into(), Value::String("idle_prompt".into()));
     }
+    if let Some(summary) = command::summary(&input, salt) {
+        out.insert("command".into(), summary);
+    }
+    let patched = command::patched_files(&input);
+    if !patched.is_empty() {
+        out.insert("files".into(), patched.into());
+    }
     if out.is_empty() {
         return None;
     }
     serde_json::to_vec(&Value::Object(out)).ok()
+}
+
+/// Name an AI may give itself with `--agent`: a short lowercase word. `claude` sends no mark, and `unknown` is what the
+/// app shows when it cannot tell.
+pub fn is_agent(name: &str) -> bool {
+    name.len() <= 24
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && !matches!(name, "claude" | "unknown")
 }

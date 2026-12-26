@@ -9,7 +9,7 @@
 export const EYE_R = 27;                    // ~50 px diameter at 800x600
 export const EYE_X = 40, EYE_Y = 24;        // spacing 0.4 x width; 35% of the height from the bottom
 export const EYE_Z = 83 + EYE_R * 0.65;     // sunk 35% of the radius into the front surface (sockets)
-// Neural draws its eyes smaller and dimmer than the shared socket size (Circuit and Swarm keep EYE_R): red
+// Neural draws its eyes smaller and dimmer than the shared socket size (EYE_R): red
 // additive fibers under bloom made a strong halo.
 const NEURAL_EYE_R = EYE_R * 0.72;
 const NEURAL_EYE_Z = 83 + NEURAL_EYE_R * 0.65;

@@ -1,0 +1,73 @@
+/* "Map" stage (flat-map.js): one bubble per project with its memories inside, or a sortable list, without 3D. */
+.fm-board { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); color: var(--text); --fm-ok: var(--cyan); --fm-check: var(--orange); --fm-idle: var(--grey); --fm-past: color-mix(in srgb, var(--fm-ok) 42%, var(--bg)); }
+.fm-board[hidden] { display: none; }
+html[data-theme="soft"] .fm-board { --fm-ok: #8fb8d8; --fm-check: #e0a06a; --fm-idle: #7f8896; }
+.fm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; padding: 10px 44px 10px 14px; border-bottom: 1px solid var(--line); }
+.fm-states { display: flex; flex-wrap: wrap; gap: .35rem; }
+.fm-state { display: inline-flex; align-items: center; gap: .4rem; padding: .22rem .6rem; border: 1px solid var(--line); border-radius: 999px; background: transparent; cursor: pointer; font-size: .76rem; }
+.fm-state:hover { background: rgba(255, 255, 255, .06); }
+.fm-state.is-on { border-color: currentColor; background: rgba(255, 255, 255, .08); }
+.fm-state i, .fm-open i { flex: none; width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box; background: var(--fm-ok); }
+.fm-state.is-past i, .fm-open i.is-past { background: var(--fm-past); border: 1px solid var(--fm-ok); }
+.fm-state.is-never i, .fm-open i.is-never { background: transparent; border: 1.5px solid var(--fm-idle); }
+.fm-state.is-check i, .fm-open i.is-check { background: var(--fm-check); }
+.fm-hint { color: var(--muted); font-size: .74rem; }
+.fm-title { font-size: .82rem; font-weight: 600; overflow-wrap: anywhere; }
+.fm-body { flex: 1; min-height: 0; overflow: auto; outline: none; }
+.fm-body.is-list { padding-right: 20px; scrollbar-gutter: stable; }
+.fm-svg { display: block; }
+.fm-bubble { cursor: pointer; outline: none; }
+.fm-ring { fill: color-mix(in srgb, var(--fm-ok) 5%, var(--bg)); stroke: var(--line); stroke-width: 1; transition: stroke .15s, fill .15s; }
+.fm-bubble:hover > .fm-ring { fill: color-mix(in srgb, var(--fm-ok) 9%, var(--bg)); stroke: var(--fm-ok); }
+.fm-board .fm-bubble:focus-visible { outline: none; }
+.fm-bubble:focus-visible > .fm-ring { stroke: var(--fm-ok); stroke-width: 2.5; }
+.fm-mem { cursor: pointer; outline: none; transition: opacity .15s; }
+.fm-board .fm-mem:focus-visible { outline: none; }
+.fm-dot { fill: var(--fm-ok); stroke: var(--fm-ok); stroke-width: 1.2; }
+.fm-mem.is-past .fm-dot { fill: var(--fm-past); stroke: color-mix(in srgb, var(--fm-ok) 65%, var(--bg)); }
+.fm-mem.is-never .fm-dot { fill: var(--bg); stroke: var(--fm-idle); }
+.fm-mem.is-check .fm-dot { fill: var(--fm-check); stroke: var(--fm-check); }
+.fm-mem:hover .fm-dot, .fm-mem:focus-visible .fm-dot { stroke: var(--text); stroke-width: 2; }
+.fm-mem.is-selected .fm-dot { stroke: var(--text); stroke-width: 3; }
+.fm-mem.is-dim, .fm-svg.is-linking .fm-mem:not(.is-near) { opacity: .14; }
+.fm-mem.is-live .fm-dot { animation: fm-live 2.4s ease-out; }
+@keyframes fm-live { 0%, 40% { stroke: var(--text); stroke-width: 4; } }
+.fm-svg text { text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.fm-name { fill: var(--text); font: 600 13px var(--font); }
+.fm-memname { fill: var(--text); font: 12px var(--font); }
+.fm-count { fill: var(--muted); font: 11px var(--font); }
+.fm-name.is-secret, .fm-count.is-secret { opacity: 0; }
+.fm-bubble:hover > .fm-name.is-secret, .fm-bubble:focus-visible > .fm-name.is-secret, .fm-mem:hover > .fm-count.is-secret, .fm-mem:focus-visible > .fm-count.is-secret { opacity: 1; }
+.fm-links { pointer-events: none; }
+.fm-link { fill: none; stroke: var(--text); stroke-width: 1.4; opacity: .7; }
+.fm-svg.is-entering { animation: fm-enter .35s cubic-bezier(.3, .8, .3, 1); }
+@keyframes fm-enter { from { opacity: 0; transform: scale(.9); } }
+.fm-svg { transform-origin: 50% 40%; }
+.fm-tip { position: absolute; z-index: 2; max-width: 280px; display: flex; flex-direction: column; gap: 2px; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); font-size: .76rem; pointer-events: none; }
+.fm-tip[hidden] { display: none; }
+.fm-tip b { overflow-wrap: anywhere; }
+.fm-tip span { color: var(--muted); }
+.fm-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.fm-table th { position: sticky; top: 0; z-index: 1; padding: 0; background: var(--bg); text-align: left; box-shadow: inset 0 -1px var(--line); }
+.fm-sort { width: 100%; padding: .5rem .7rem; border: 0; background: transparent; color: var(--muted); text-align: inherit; font-size: .74rem; white-space: nowrap; cursor: pointer; }
+.fm-sort:hover, th:not([aria-sort="none"]) > .fm-sort { color: var(--text); }
+.fm-table td { padding: .3rem .7rem; border-bottom: 1px solid var(--line); white-space: nowrap; color: var(--muted); }
+.fm-table .is-name { width: 45%; max-width: 0; }
+.fm-table .is-project { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.fm-table .is-bytes, .fm-table .is-recalls { text-align: right; font-variant-numeric: tabular-nums; }
+.fm-table tbody tr { cursor: pointer; }
+.fm-table tbody tr:hover { background: rgba(255, 255, 255, .05); }
+.fm-table tr.is-selected { background: rgba(255, 255, 255, .09); }
+.fm-table tr.is-live { animation: fm-row 2.4s ease-out; }
+@keyframes fm-row { 0%, 40% { background: color-mix(in srgb, var(--fm-ok) 30%, transparent); } }
+.fm-open { display: flex; align-items: center; gap: .5rem; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.fm-open span { overflow: hidden; text-overflow: ellipsis; }
+.fm-board :focus-visible { outline: 2px solid var(--fm-ok); outline-offset: -2px; }
+.fm-board .mc-empty { padding: 1rem; }
+.mc-copy-link { width: 100%; margin: .6rem 0 .2rem; }
+.mc-copy-link[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .fm-mem.is-live .fm-dot, .fm-table tr.is-live { animation-duration: .01s; }
+  .fm-svg.is-entering { animation: none; }
+  .fm-ring, .fm-mem { transition: none; }
+}

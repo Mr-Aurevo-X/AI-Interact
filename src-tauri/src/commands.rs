@@ -32,6 +32,10 @@ pub struct NodeDto {
     pub recalls: u32,
     pub writes: u32,
     pub last_activity: Option<i64>,
+    pub last_recall: Option<i64>,
+    /// Last change of the file.
+    pub modified_ms: Option<i64>,
+    pub bytes: usize,
     /// Ids of the memories an `ambiguous` ghost could mean; empty otherwise.
     pub candidates: Vec<String>,
 }
@@ -238,8 +242,8 @@ pub struct SettingsDto {
     pub faces_shortcut: String,
     /// Faces board position per project folder (key = `face_key(folder)`), fractions of the board.
     pub face_tiles: BTreeMap<String, TilePos>,
-    /// Look of the 3D overview: `"neural"` (glowing fibers), `"circuit"` (electronic wireframe), `"helix"` (neurons
-    /// and a DNA helix) or `"swarm"` (a particle swarm).
+    /// Look of the 3D overview: `"neural"` (glowing fibers), `"strings"` (string theory), `"atom"` or `"tokamak"`
+    /// (fusion reactor).
     pub visual_style: String,
     /// Context window used for the context gauge: `"auto"` (model table or learned), `"200k"` or `"1m"`.
     pub context_limit: String,
@@ -247,8 +251,14 @@ pub struct SettingsDto {
     pub context_learned: BTreeMap<String, u64>,
     /// Desktop notification when a session starts waiting for the user and no window has focus.
     pub notify_on_wait: bool,
+    /// Desktop notification when the context of a session is nearly full (off by default).
+    pub notify_on_context: bool,
+    /// Which risky things are told ("Careful!", `memcore_core::danger`).
+    pub danger_alerts: memcore_core::danger::DangerAlerts,
     /// External tools the user runs from the Tools page (declared here only, never read from a project).
     pub tools: Vec<memcore_core::tools::ToolDef>,
+    /// "Where was I?": keep a short record of each session when a turn ends.
+    pub resume_memory: bool,
 }
 
 /// Position of a face tile on the Faces board, as fractions (0..1) of the board size.
@@ -270,7 +280,18 @@ pub const FACE_KEYS: [&str; 6] = ["blob", "robot", "ghost", "cat", "sphere", "mi
 /// Valid corner modes.
 pub const CORNER_MODES: [&str; 2] = ["faces", "brain"];
 /// Valid overview styles.
-pub const VISUAL_STYLES: [&str; 4] = ["neural", "circuit", "helix", "swarm"];
+pub const VISUAL_STYLES: [&str; 4] = ["neural", "strings", "atom", "tokamak"];
+
+/// Current name of a saved overview style: the three styles replaced in 17.21 lead to the one that took their place.
+fn style_name(saved: &str) -> &str {
+    match saved {
+        "circuit" => "strings",
+        "helix" => "atom",
+        "swarm" => "tokamak",
+        other if VISUAL_STYLES.contains(&other) => other,
+        _ => "neural",
+    }
+}
 /// Valid context limit settings.
 pub const CONTEXT_LIMITS: [&str; 3] = ["auto", "200k", "1m"];
 
@@ -299,8 +320,11 @@ impl Default for SettingsDto {
             visual_style: "neural".into(),
             context_limit: "auto".into(),
             notify_on_wait: false,
+            notify_on_context: false,
+            danger_alerts: Default::default(),
             context_learned: BTreeMap::new(),
             tools: memcore_core::tools::presets(),
+            resume_memory: true,
         }
     }
 }
@@ -342,9 +366,7 @@ impl SettingsDto {
                 s.context_limit = "auto".into();
             }
             s.context_learned.retain(|k, v| !k.trim().is_empty() && *v > 0);
-            if !VISUAL_STYLES.contains(&s.visual_style.as_str()) {
-                s.visual_style = "neural".into();
-            }
+            s.visual_style = style_name(&s.visual_style).into();
             s.tools = memcore_core::tools::sanitize_tools(std::mem::take(&mut s.tools));
             memcore_core::tools::upgrade_presets(&mut s.tools);
             s.face_tiles = std::mem::take(&mut s.face_tiles)
@@ -554,7 +576,7 @@ pub mod api {
         Ok(ImportDto { tools: plan.tools, added: plan.added, replaced: plan.replaced, skipped: plan.skipped, settings })
     }
 
-    /// Overview style, `neural`, `circuit`, `helix` or `swarm`. Anything else: refused.
+    /// Overview style, `neural`, `strings`, `atom` or `tokamak`. Anything else: refused.
     pub fn set_visual_style(live: &Live, style: String) -> Result<SettingsDto, String> {
         if !VISUAL_STYLES.contains(&style.as_str()) {
             return Err(format!("unknown visual style: {style}"));
@@ -577,6 +599,29 @@ pub mod api {
     /// Notify when a session starts waiting (off by default).
     pub fn set_notify_on_wait(live: &Live, on: bool) -> Result<SettingsDto, String> {
         update_settings(live, |s| s.notify_on_wait = on)
+    }
+
+    /// Notify when the context of a session is nearly full (off by default).
+    pub fn set_notify_on_context(live: &Live, on: bool) -> Result<SettingsDto, String> {
+        update_settings(live, |s| s.notify_on_context = on)
+    }
+
+    /// Turns one kind of "Careful!" alert on or off: `"wideDelete"`, `"delete"`, `"push"`, `"outside"` or `"aiSettings"`.
+    pub fn set_danger_alert(live: &Live, kind: String, on: bool) -> Result<SettingsDto, String> {
+        if !memcore_core::danger::DangerAlerts::default().set(&kind, on) {
+            return Err(format!("unknown alert kind: {kind}"));
+        }
+        let out = update_settings(live, |s| {
+            s.danger_alerts.set(&kind, on);
+        })?;
+        live.refresh_faces();
+        Ok(out)
+    }
+
+    /// The user has seen the alerts of a session up to `upto`.
+    pub fn seen_danger(live: &Live, id: String, upto: u64) -> Result<(), String> {
+        live.see_danger(&id, upto);
+        Ok(())
     }
 
     /// Opens the project folder of a live session; the folder comes from the live faces, never from the caller.
@@ -701,7 +746,7 @@ fn id_of(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn node_dto(m: &Memory, stat: Option<&Stat>, mtime: Option<i64>, now: i64) -> NodeDto {
+fn node_dto(m: &Memory, stat: Option<&Stat>, mtime: Option<i64>, bytes: usize, now: i64) -> NodeDto {
     let (mtype, color) = type_keys(m.mtype);
     let st = stat.cloned().unwrap_or_default();
     let last_activity = [st.last_recall, st.last_write, mtime].into_iter().flatten().max();
@@ -719,6 +764,9 @@ fn node_dto(m: &Memory, stat: Option<&Stat>, mtime: Option<i64>, now: i64) -> No
         recalls: st.recalls,
         writes: st.writes,
         last_activity,
+        last_recall: st.last_recall,
+        modified_ms: mtime,
+        bytes,
         candidates: Vec::new(),
     }
 }
@@ -738,6 +786,9 @@ fn ghost_dto(project: &str, wanted: &str, kind: &str, candidates: Vec<String>) -
         recalls: 0,
         writes: 0,
         last_activity: None,
+        last_recall: None,
+        modified_ms: None,
+        bytes: 0,
         candidates,
     }
 }
@@ -800,8 +851,9 @@ pub fn graph_dto(core: &Core, now: i64) -> GraphDto {
         .iter()
         .map(|m| {
             let id = id_of(&m.path);
-            let mtime = core.cache.get(&id).and_then(|c| c.mtime_ms);
-            node_dto(m, stats.get(&norm_path(&id)), mtime, now)
+            let cached = core.cache.get(&id);
+            let bytes = cached.map_or(0, |c| c.bytes());
+            node_dto(m, stats.get(&norm_path(&id)), cached.and_then(|c| c.mtime_ms), bytes, now)
         })
         .collect();
     let project_of: HashMap<String, String> =
@@ -1051,6 +1103,25 @@ pub struct FaceDto {
     pub last_ms: i64,
     /// When the session entered its current state (ms since epoch); the card shows how long it has waited.
     pub since_ms: i64,
+    /// Files another live session edited too, a short time apart: names only, never a path.
+    #[serde(default)]
+    pub clashes: Vec<ClashDto>,
+    /// What the last turn proves (`memcore_core::facts`): states, counts and file names only.
+    #[serde(default)]
+    pub verdict: Option<memcore_core::facts::Verdict>,
+    /// Set while the session goes in circles (`memcore_core::looping`): counts and file names only.
+    #[serde(default)]
+    pub looping: Option<memcore_core::looping::Loop>,
+    /// Risky things not yet seen, of the kinds the user asked for: times, counts and file names only.
+    #[serde(default)]
+    pub danger: Vec<memcore_core::danger::Alert>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClashDto {
+    pub file: String,
+    /// The other sessions' ids.
+    pub with: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1111,6 +1182,15 @@ impl Emit for TauriEmit {
     }
     fn tool_progress(&self, p: &crate::tools::ToolProgressDto) {
         let _ = self.0.emit("mem://tool-progress", p);
+    }
+    fn coordination(&self, revision: u64) {
+        let _ = self.0.emit("mem://coordination", revision);
+    }
+    fn coordination_news(&self, n: &[crate::coord::News]) {
+        let _ = self.0.emit("mem://coordination-news", n);
+    }
+    fn projects(&self) {
+        let _ = self.0.emit("mem://projects", ());
     }
 }
 
@@ -1184,9 +1264,34 @@ pub fn open_session_folder(app: AppHandle, live: State<'_, Live>, id: String) ->
     api::open_session_folder(&live, &id, |p| app.opener().open_path(p, None::<&str>).map_err(|e| format!("cannot open: {e}")))
 }
 
+/// Shows the live session in the Claude app. `not_in_app` when the app does not know it.
+#[tauri::command]
+pub async fn open_session(app: AppHandle, live: State<'_, Live>, id: String) -> Result<(), String> {
+    let faces = live.faces();
+    let dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    let roots = crate::control::app_session_roots(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref());
+    let link = crate::control::session_link(&faces, &roots, &id)?;
+    app.opener().open_url(link, None::<&str>).map_err(|e| format!("cannot open: {e}"))
+}
+
 #[tauri::command]
 pub fn set_notify_on_wait(live: State<'_, Live>, on: bool) -> Result<SettingsDto, String> {
     api::set_notify_on_wait(&live, on)
+}
+
+#[tauri::command]
+pub fn set_notify_on_context(live: State<'_, Live>, on: bool) -> Result<SettingsDto, String> {
+    api::set_notify_on_context(&live, on)
+}
+
+#[tauri::command]
+pub fn set_danger_alert(live: State<'_, Live>, kind: String, on: bool) -> Result<SettingsDto, String> {
+    api::set_danger_alert(&live, kind, on)
+}
+
+#[tauri::command]
+pub fn seen_danger(live: State<'_, Live>, id: String, upto: u64) -> Result<(), String> {
+    api::seen_danger(&live, id, upto)
 }
 
 #[tauri::command]
@@ -1325,12 +1430,74 @@ pub fn get_tree(live: State<'_, Live>) -> TreeDto {
     live.tree()
 }
 
+/// Coordination snapshot; `open` says the view is on screen. Never reads the disk by itself.
+#[tauri::command]
+pub async fn get_coordination(coord: State<'_, crate::coord::Coord>, open: bool) -> Result<crate::coord::Snapshot, String> {
+    let c = coord.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || c.get(open)).await.map_err(|e| e.to_string())
+}
+
+/// Changes the coordination settings (writes `coordination.json`); gives the new snapshot or a problem code.
+#[tauri::command]
+pub async fn set_coordination(coord: State<'_, crate::coord::Coord>, change: serde_json::Value) -> Result<crate::coord::Snapshot, String> {
+    let c = coord.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || c.set(change)).await.map_err(|_| "panics".to_string())?
+}
+
+/// Coordination alerts the user looked at (`seen: false` takes it back). Identifiers only; writes the app's own journal.
+#[tauri::command]
+pub async fn mark_coordination_alerts(coord: State<'_, crate::coord::Coord>, ids: Vec<String>, seen: bool) -> Result<crate::coord::Snapshot, String> {
+    let c = coord.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || c.mark(&ids, seen)).await.map_err(|e| e.to_string())
+}
+
+/// Projects page: the settings, the newest project diagnosis and the run in progress. Reads the disk.
+#[tauri::command]
+pub async fn get_projects(projects: State<'_, crate::projects::Projects>) -> Result<crate::projects::Snapshot, String> {
+    let p = projects.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || p.get()).await.map_err(|e| e.to_string())
+}
+
+/// Changes the settings of the Projects page (writes `projects.json`); gives the new snapshot or a problem code.
+#[tauri::command]
+pub async fn set_projects(projects: State<'_, crate::projects::Projects>, change: serde_json::Value) -> Result<crate::projects::Snapshot, String> {
+    let p = projects.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || p.set(change)).await.map_err(|_| "panics".to_string())?
+}
+
+/// Starts the user's Doctor script; `mem://projects` tells when it ends.
+#[tauri::command]
+pub async fn run_projects(projects: State<'_, crate::projects::Projects>, options: crate::projects::Options) -> Result<crate::projects::Run, String> {
+    let p = projects.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || p.start(options)).await.map_err(|_| "panics".to_string())?
+}
+
+/// Stops the diagnosis in progress; the last report stays.
+#[tauri::command]
+pub fn stop_projects(projects: State<'_, crate::projects::Projects>) -> crate::projects::Run {
+    projects.stop()
+}
+
 /// Figures of the "Code & memory" panel for the whole code root: the brain's own scan when it has one,
 /// otherwise this app's walk (same rules). Reads the disk, so it runs off the main thread.
 #[tauri::command]
 pub async fn get_code_scan(live: State<'_, Live>) -> Result<Option<memcore_core::codescan::CodeScan>, String> {
     let l = live.inner().clone();
     tauri::async_runtime::spawn_blocking(move || l.code_scan()).await.map_err(|e| e.to_string())
+}
+
+/// Version shown in the title bar: the app version, then the number of the local update when the build was given one
+/// (`AI_INTERACT_BUILD`, set at compile time).
+pub fn version_label(build: Option<&str>) -> String {
+    match build.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) => format!("v{} · {b}", env!("CARGO_PKG_VERSION")),
+        None => format!("v{}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
+#[tauri::command]
+pub fn app_version() -> String {
+    version_label(option_env!("AI_INTERACT_BUILD"))
 }
 
 #[tauri::command]
@@ -1342,6 +1509,14 @@ pub fn brain_online(live: State<'_, Live>) -> bool {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn version_label_adds_the_local_update_only_when_there_is_one() {
+        let app = concat!("v", env!("CARGO_PKG_VERSION"));
+        assert_eq!(version_label(None), app);
+        assert_eq!(version_label(Some("  ")), app);
+        assert_eq!(version_label(Some("17.14")), format!("{app} · 17.14"));
+    }
 
     fn write_settings(dir: &Path, json: &str) {
         std::fs::create_dir_all(dir).unwrap();
@@ -1687,11 +1862,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("settings.json"), "{\"cornerMode\":\"brain\"}").unwrap();
         assert_eq!(SettingsDto::load(tmp.path()).visual_style, "neural", "older file: default");
-        std::fs::write(tmp.path().join("settings.json"), "{\"visualStyle\":\"circuit\"}").unwrap();
-        assert_eq!(SettingsDto::load(tmp.path()).visual_style, "circuit");
-        for style in ["helix", "swarm"] {
+        std::fs::write(tmp.path().join("settings.json"), "{\"visualStyle\":\"strings\"}").unwrap();
+        assert_eq!(SettingsDto::load(tmp.path()).visual_style, "strings");
+        for (style, now) in [("atom", "atom"), ("tokamak", "tokamak"), ("circuit", "strings"), ("helix", "atom"), ("swarm", "tokamak")] {
             std::fs::write(tmp.path().join("settings.json"), format!("{{\"visualStyle\":\"{style}\"}}")).unwrap();
-            assert_eq!(SettingsDto::load(tmp.path()).visual_style, style);
+            assert_eq!(SettingsDto::load(tmp.path()).visual_style, now, "saved as {style}");
         }
         std::fs::write(tmp.path().join("settings.json"), "{\"visualStyle\":\"vapor\"}").unwrap();
         assert_eq!(SettingsDto::load(tmp.path()).visual_style, "neural");
@@ -1872,11 +2047,11 @@ mod tests {
         api::set_default_face(&live, "sphere".into()).unwrap();
         api::set_face(&live, "C:/p", Some("cat".into())).unwrap();
         assert!(api::set_corner_mode(&live, "x".into()).is_err());
-        api::set_visual_style(&live, "circuit".into()).unwrap();
+        api::set_visual_style(&live, "strings".into()).unwrap();
         assert!(api::set_visual_style(&live, "x".into()).is_err());
         let seen = rec.0.lock().unwrap();
         assert_eq!(seen.len(), 4, "one emit per successful change, none for a refusal");
-        assert_eq!(seen[3].visual_style, "circuit");
+        assert_eq!(seen[3].visual_style, "strings");
         assert_eq!(seen[0].corner_mode, "brain");
         assert_eq!(seen[1].default_face, "sphere");
         assert_eq!(seen[2].faces["c:/p"], "cat");

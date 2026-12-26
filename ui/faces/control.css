@@ -20,7 +20,13 @@
 .ctl-wait { color: var(--orange); }
 .ctl-ctx.is-warn { color: #ffd166; }
 .ctl-ctx.is-crit { color: #ff5c7a; }
+.is-ctx-warn::after, .is-ctx-crit::after { content: ''; position: absolute; left: 24%; top: 26%; width: 7px; height: 10px; pointer-events: none;
+  background: #7fd4ff; border-radius: 60% 60% 55% 55% / 85% 85% 40% 40%; box-shadow: 0 0 5px rgba(127, 212, 255, .7); animation: ctl-sweat 2.6s ease-in infinite; }
+.is-ctx-crit::after { background: #ff8fa3; box-shadow: 0 0 6px rgba(255, 92, 122, .8); animation-duration: 1.1s; }
+@keyframes ctl-sweat { 0% { transform: translateY(-3px) scale(.4); opacity: 0; } 25% { transform: none; opacity: 1; } 70% { opacity: 1; } 100% { transform: translateY(20px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .is-ctx-warn::after, .is-ctx-crit::after { animation: none; } }
 .ctl-issues { color: #ff5d5d; }
+.ctl-clash { color: #ffd166; }
 .ctl-card { position: fixed; z-index: 30; left: 8px; right: 8px; bottom: 8px; max-height: calc(100% - 16px); overflow: auto; padding: 10px 12px; border-radius: 10px;
   background: rgba(10, 13, 20, .96); border: 1px solid rgba(0, 229, 255, .45); box-shadow: 0 6px 28px rgba(0, 0, 0, .6); font: .78rem var(--mono); color: var(--text); }
 .ctl-card[hidden] { display: none; }
@@ -30,6 +36,8 @@
 .ctl-x:hover, .ctl-x:focus-visible { color: var(--text); }
 .ctl-state { margin: 2px 0 6px; color: var(--muted); text-transform: lowercase; }
 .ctl-state.is-wait { color: var(--orange); font-weight: 700; }
+.ctl-why { margin: 0 0 6px; font-weight: 700; overflow-wrap: anywhere; }
+.ctl-card .ctl-go { border-color: var(--orange); }
 .ctl-state.is-error { color: #ff5c7a; }
 .ctl-warn { margin: 0 0 6px; padding: 3px 6px; border-radius: 6px; border: 1px solid currentColor; }
 .ctl-warn.is-warn { color: #ffd166; }
@@ -44,3 +52,10 @@
 .ctl-card .mc-btn:hover:not(:disabled), .ctl-card .mc-btn:focus-visible { background: rgba(255, 255, 255, .1); }
 .ctl-card .mc-btn:disabled { opacity: .5; cursor: default; }
 @media (min-width: 700px) { .ctl-card { left: auto; width: 380px; } }
+
+/* One mark at a time over the face, the most serious one: careful, going in circles, really done? The card tells them all. */
+.ctl-badges:has(> .dg-mark:not([hidden])) > :is(.lp-mark, .vd-mark),
+.ctl-badges:has(> .lp-mark:not([hidden])) > .vd-mark { display: none; }
+/* reduced effects (settings): same still look as the system preference above */
+[data-effects="reduced"] :is(.is-ctx-warn, .is-ctx-crit)::after { animation: none; }
+[data-effects="reduced"] :is(.fb-tile, .corner-cell).is-wait { animation: none; box-shadow: inset 0 0 0 1px rgba(255, 159, 67, .9); }

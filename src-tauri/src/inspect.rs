@@ -6,8 +6,9 @@ use crate::live::{Core, Live};
 use memcore_core::rules::{check, parse_rules, RuleFile, RuleIssue, RuleIssueKind, RuleRef};
 use memcore_core::textsim::Ranker;
 use memcore_core::usage::{history, UsageKind};
+use memcore_core::weight::{tokens_of, LoadedFile, Scale};
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 const HISTORY_LIMIT: usize = 40;
@@ -84,6 +85,79 @@ pub struct RecallRuleDto {
 pub struct RecallDto {
     pub memories: Vec<RecallMemoryDto>,
     pub rules: Vec<RecallRuleDto>,
+}
+
+/// One file loaded at session start. Sizes only, never its text.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeightFileDto {
+    pub path: String,
+    /// `global`, `parent`, `project` or `memory`.
+    pub part: &'static str,
+    pub tokens: usize,
+    pub lines: usize,
+    pub cut_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeightDto {
+    pub slug: String,
+    pub label: String,
+    /// Estimated tokens read before the first message.
+    pub tokens: usize,
+    pub files: Vec<WeightFileDto>,
+}
+
+/// A project to weigh: slug, display name, folder.
+type Weighed = (String, String, PathBuf);
+
+/// The projects of the last folder tree whose folder is known and still there (temporary session folders left out).
+fn weighed_projects(core: &Core) -> Vec<Weighed> {
+    let cache = core.folders.lock().unwrap_or_else(|p| p.into_inner());
+    let Some((_, _, tree)) = &cache.tree else { return Vec::new() };
+    let labels = tree.labels(&core.settings.nicknames);
+    tree.projects
+        .iter()
+        .zip(labels)
+        .filter(|(p, _)| !p.scratch && !p.missing)
+        .map(|(p, label)| {
+            // a merged project is shown by a folder above its own: weigh the folder its sessions ran in
+            let real = cache.real.get(&p.slug).cloned().flatten();
+            let real = real.filter(|f| memcore_core::projtree::worktree_owner(f).is_none() && Path::new(f).is_dir());
+            (p.slug.clone(), label, PathBuf::from(real.unwrap_or_else(|| p.folder.clone())))
+        })
+        .collect()
+}
+
+fn weight_dto(slug: String, label: String, files: Vec<LoadedFile>) -> WeightDto {
+    let files: Vec<WeightFileDto> = files
+        .into_iter()
+        .map(|f| WeightFileDto {
+            path: f.path.to_string_lossy().into_owned(),
+            part: f.part.as_str(),
+            tokens: tokens_of(f.chars),
+            lines: f.lines,
+            cut_lines: f.cut_lines,
+        })
+        .collect();
+    WeightDto { slug, label, tokens: files.iter().map(|f| f.tokens).sum(), files }
+}
+
+/// Heaviest project first.
+fn weights(projects_dir: &Path, projects: Vec<Weighed>) -> Vec<WeightDto> {
+    let Some(home) = projects_dir.parent() else { return Vec::new() };
+    let mut scale = Scale::new(&is_local_disk_path);
+    let mut out: Vec<WeightDto> = projects
+        .into_iter()
+        .map(|(slug, label, folder)| {
+            let index = projects_dir.join(&slug).join("memory").join("MEMORY.md");
+            let files = scale.weigh(&folder, home, &index);
+            weight_dto(slug, label, files)
+        })
+        .collect();
+    out.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.label.cmp(&b.label)));
+    out
 }
 
 pub fn history_dto(core: &Core, path: &str) -> HistoryDto {
@@ -191,6 +265,16 @@ pub fn recall_dto(core: &Core, files: &[RuleFile], query: &str) -> RecallDto {
     RecallDto { memories, rules }
 }
 
+/// The instruction files read at session start by the known projects (`MEMORY.md` indexes left out). Blocking.
+pub fn instruction_files(live: &Live) -> Vec<PathBuf> {
+    api::memory_weight(live)
+        .into_iter()
+        .flat_map(|p| p.files)
+        .filter(|f| f.part != "memory")
+        .map(|f| PathBuf::from(f.path))
+        .collect()
+}
+
 pub mod api {
     use super::*;
 
@@ -209,6 +293,15 @@ pub mod api {
         let core = live.lock();
         let files = rule_files(&core);
         recall_dto(&core, &files, query)
+    }
+
+    /// Blocking: reads the instruction files of every project, without holding the core.
+    pub fn memory_weight(live: &Live) -> Vec<WeightDto> {
+        let (dir, projects) = {
+            let core = live.lock();
+            (core.paths.projects.clone(), weighed_projects(&core))
+        };
+        weights(&dir, projects)
     }
 }
 
@@ -233,6 +326,14 @@ pub async fn recall(live: State<'_, Live>, query: String) -> Result<RecallDto, S
         .map_err(|e| format!("recall interrupted: {e}"))
 }
 
+#[tauri::command]
+pub async fn memory_weight(live: State<'_, Live>) -> Result<Vec<WeightDto>, String> {
+    let l = live.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || api::memory_weight(&l))
+        .await
+        .map_err(|e| format!("weighing interrupted: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +356,27 @@ mod tests {
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["issues"][0]["kind"], "contradiction");
         assert_eq!(v["files"][0]["rules"], 1);
+    }
+
+    #[test]
+    fn weights_are_sorted_and_hold_sizes_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |p: PathBuf, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let projects = tmp.path().join("home").join(".claude").join("projects");
+        let (light, heavy) = (tmp.path().join("light"), tmp.path().join("heavy"));
+        std::fs::create_dir_all(&light).unwrap();
+        put(heavy.join("CLAUDE.md"), &"private words ".repeat(50));
+        put(projects.join("h").join("memory").join("MEMORY.md"), "- a memory\n");
+        let d = weights(&projects, vec![("l".into(), "Light".into(), light), ("h".into(), "Heavy".into(), heavy)]);
+        assert_eq!(d[0].label, "Heavy");
+        assert_eq!(d[0].files.iter().rev().take(2).map(|f| f.part).collect::<Vec<_>>(), ["memory", "project"]);
+        assert_eq!(d[0].tokens, d[0].files.iter().map(|f| f.tokens).sum::<usize>());
+        assert!(d[0].tokens >= 200 + d[1].tokens);
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(json.contains("cutLines") && !json.contains("private words"));
     }
 
     #[test]

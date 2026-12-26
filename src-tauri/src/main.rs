@@ -4,14 +4,23 @@ mod cli;
 mod code;
 mod commands;
 mod control;
+mod coord;
+mod coord_pick;
 mod ctxwatch;
 mod diag;
+mod handover;
 mod inspect;
 mod mascot;
+mod memcopy;
+mod my_rules;
 mod live;
 mod nav;
+mod projects;
+mod resume;
+mod notif;
 mod tools;
 mod tray;
+mod undo;
 mod web;
 
 use std::sync::Arc;
@@ -53,9 +62,12 @@ fn main() {
             let (core, needs_backfill) = live::Core::open(paths)?;
             let live = live::Live::new(core, Arc::new(commands::TauriEmit(app.handle().clone())));
             app.manage(live.clone());
+            app.manage(coord::Coord::new(live.clone()));
+            app.manage(projects::Projects::new(live.clone()));
             app.manage(web::WebState::default());
             app.manage(launch.clone());
             live::start_all(&live, needs_backfill);
+            undo::start(&live);
             tray::setup(app.handle(), &launch)?;
             if launch.browser {
                 if let Err(e) = web::serve_and_open(app.handle(), launch.port, !launch.no_open) {
@@ -65,6 +77,11 @@ fn main() {
                 }
             }
             Ok(())
+        })
+        .on_page_load(|page, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                notif::allow(page, load.url());
+            }
         })
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
@@ -79,8 +96,13 @@ fn main() {
             commands::open_in_editor,
             commands::get_settings,
             commands::get_faces,
+            handover::get_handover,
+            commands::open_session,
             commands::open_session_folder,
             commands::set_notify_on_wait,
+            commands::set_notify_on_context,
+            commands::set_danger_alert,
+            commands::seen_danger,
             commands::set_hidden_projects,
             commands::set_code_roots,
             commands::set_mascot,
@@ -104,15 +126,54 @@ fn main() {
             commands::list_mascots,
             commands::switch_mode,
             commands::brain_online,
+            commands::app_version,
             commands::search,
             commands::get_tree,
             commands::get_code_scan,
+            commands::get_coordination,
+            commands::set_coordination,
+            commands::mark_coordination_alerts,
+            coord::folders::read_coordination_doc,
+            coord::folders::show_coordination_doc,
+            coord::papers::write_coordination_resume,
+            coord::papers::list_coordination_papers,
+            coord::papers::tidy_coordination_papers,
+            coord_pick::choose_project_folder,
+            commands::get_projects,
+            commands::set_projects,
+            commands::run_projects,
+            commands::stop_projects,
             inspect::memory_history,
             inspect::claude_md_check,
             inspect::recall,
+            inspect::memory_weight,
+            memcopy::copy_memory,
+            memcopy::list_usb,
+            memcopy::open_memory_copy,
+            undo::get_undo,
+            undo::set_undo,
+            undo::clear_undo,
+            undo::undo_files,
+            undo::undo_put_back,
+            undo::undo_revert,
+            resume::get_resume,
+            resume::resume_done,
+            resume::clear_resume,
+            resume::set_resume_memory,
+            resume::open_resume_folder,
+            resume::open_resume_session,
+            my_rules::get_rules,
+            my_rules::set_rules,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AI-Interact");
+        .build(tauri::generate_context!())
+        .expect("error while running AI-Interact")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(p) = app.try_state::<projects::Projects>() {
+                    p.quit();
+                }
+            }
+        });
 }
 
 /// A second launch: `--browser` makes this app serve (if not yet) and open the browser page;

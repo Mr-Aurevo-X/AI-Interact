@@ -3,14 +3,14 @@
 //! The pure logic (parsers, runner, report store) is in `memcore_core::tools` / `toolrun`.
 
 use crate::live::{log, now_ms, Live};
-use memcore_core::events::{norm_path, WRITE_TOOLS};
+use memcore_core::events::{norm_path, RUN_TOOLS, WRITE_TOOLS};
 use memcore_core::toolrun::Progress;
 use memcore_core::tools::{
     list_reports, load_report, save_report, Finding, Format, Report, ReportSummary, Scope, ToolDef,
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,13 @@ use std::sync::{Arc, Mutex};
 /// Files kept per session, and project folders remembered (bounded: hooks never stop coming).
 const MAX_FILES_PER_SESSION: usize = 500;
 const MAX_FOLDERS: usize = 200;
+/// Announced writes, and commands, kept for the coordination view: bounded in number and age.
+const MAX_ANNOUNCED: usize = 500;
+const ANNOUNCED_KEEP_MS: i64 = 24 * 3_600_000;
+/// The same event relayed twice comes this close.
+const TWICE_MS: i64 = 5_000;
+/// Longest folder or file name kept, in bytes. A longer one counts as unknown: cut short, it would name something else.
+const MAX_PATH: usize = 4_096;
 
 // ---------------------------------------------------------------- DTOs
 
@@ -102,9 +109,92 @@ struct Inner {
     sessions: BTreeMap<(String, String), u32>,
 }
 
+/// A write announced by a hook, with its file when the relay knew it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announce {
+    /// Before the tool ran.
+    pub at_ms: i64,
+    /// Once it was over (the two hooks of a write are one announcement). Equal to `at_ms` when only the end was announced.
+    pub done_ms: Option<i64>,
+    /// `claude` or `codex`.
+    pub agent: String,
+    /// Empty when it is not known.
+    pub folder: String,
+    pub path: Option<PathBuf>,
+}
+
+/// A command run by an agent: when, and from which folder. Its text is never kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub at_ms: i64,
+    /// `claude` or `codex`.
+    pub agent: String,
+    pub folder: String,
+}
+
+/// What the journal gives to the thread it belongs to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    /// Every announced write still kept, oldest first.
+    pub writes: Vec<Announce>,
+    /// The commands run since the last reading, oldest first.
+    pub commands: Vec<Ran>,
+    /// Events dropped before they were read, for lack of room or because they were more than a day old.
+    pub lost: usize,
+}
+
+/// Kept for one thread of the coordination module at a time, known by its generation. Everything about whose it is is
+/// decided here, under this lock alone: a thread of the past cannot close it, empty it or read it.
+#[derive(Default)]
+struct Journal {
+    /// The lowest generation that may still open or close it.
+    next: u64,
+    /// The generation it is open for; `None`: idle, nothing is kept.
+    owner: Option<u64>,
+    writes: VecDeque<Announce>,
+    commands: VecDeque<Ran>,
+    /// How many of the last `writes` were not read yet.
+    unread: usize,
+    lost: usize,
+}
+
+impl Journal {
+    /// The oldest write leaves; it is lost when nobody read it.
+    fn drop_write(&mut self) {
+        if self.unread >= self.writes.len() && self.unread > 0 {
+            self.unread -= 1;
+            self.lost += 1;
+        }
+        self.writes.pop_front();
+    }
+
+    fn drop_command(&mut self) {
+        self.lost += self.commands.pop_front().is_some() as usize; // read ones are not kept
+    }
+
+    /// What is more than a day old leaves, before anything is compared with it or read.
+    fn expire(&mut self, now_ms: i64) {
+        let oldest = now_ms - ANNOUNCED_KEEP_MS;
+        while self.writes.front().is_some_and(|a| a.at_ms < oldest) {
+            self.drop_write();
+        }
+        while self.commands.front().is_some_and(|r| r.at_ms < oldest) {
+            self.drop_command();
+        }
+    }
+}
+
+/// A folder or file name that can be used: a full path of a sane length.
+fn usable(p: &str) -> Option<&str> {
+    (p.len() <= MAX_PATH && Path::new(p).has_root()).then_some(p)
+}
+
 #[derive(Default)]
 pub struct ToolsState {
     inner: Mutex<Inner>,
+    /// Announced writes, kept after `SessionEnd`; empty and idle while the coordination module is off. No other lock is
+    /// taken while it is held.
+    journal: Mutex<Journal>,
 }
 
 fn file_of(v: &Value) -> String {
@@ -157,6 +247,90 @@ impl ToolsState {
             t.files.insert(file);
         }
         None
+    }
+
+    fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
+        self.journal.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Opens the journal for generation `gen`, unless a later one had it already. What was announced before stays: only
+    /// closing it forgets.
+    pub fn open_journal(&self, gen: u64) {
+        let mut j = self.journal();
+        if gen >= j.next {
+            j.next = gen;
+            j.owner = Some(gen);
+        }
+    }
+
+    /// Closes the journal and forgets everything, unless a later generation has it. Generation `gen` never opens it again.
+    pub fn close_journal(&self, gen: u64) {
+        let mut j = self.journal();
+        if gen >= j.next {
+            *j = Journal { next: gen + 1, ..Journal::default() };
+        }
+    }
+
+    /// Notes a write announced by `PreToolUse` or `PostToolUse` of a write tool, or that a command was run: it does not say
+    /// what it writes (nothing while the journal is closed).
+    pub fn announce(&self, v: &Value, now_ms: i64) {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        let (event, tool) = (s("hook_event_name"), s("tool_name"));
+        let ran = RUN_TOOLS.contains(&tool) && matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure");
+        if !ran && !(WRITE_TOOLS.contains(&tool) && matches!(event, "PreToolUse" | "PostToolUse")) {
+            return;
+        }
+        let named = memcore_core::sessions::split_agent(s("session_id")).0;
+        let agent = named.unwrap_or(if tool == "apply_patch" { "codex" } else { "claude" });
+        let folder = usable(s("cwd")).unwrap_or("");
+        let mut guard = self.journal();
+        let j = &mut *guard;
+        if j.owner.is_none() {
+            return;
+        }
+        j.expire(now_ms);
+        if ran {
+            if folder.is_empty() {
+                return; // run nobody knows where: it says nothing
+            }
+            if j.commands.len() >= MAX_ANNOUNCED {
+                j.drop_command();
+            }
+            j.commands.push_back(Ran { at_ms: now_ms, agent: agent.to_string(), folder: folder.to_string() });
+            return;
+        }
+        let file = file_of(v);
+        let full = if Path::new(&file).has_root() || folder.is_empty() { PathBuf::from(&file) } else { Path::new(folder).join(&file) };
+        let path = full.to_str().and_then(usable).map(PathBuf::from).filter(|_| !file.is_empty());
+        let ended = event == "PostToolUse";
+        // The same write is announced before and after the tool: one entry.
+        if let Some(x) = j.writes.iter_mut().rev().find(|x| x.agent == agent && x.path == path && x.folder == folder) {
+            match (ended, x.done_ms) {
+                (true, None) => {
+                    x.done_ms = Some(now_ms);
+                    return;
+                }
+                (true, Some(t)) if now_ms - t < TWICE_MS => return,
+                (false, None) if now_ms - x.at_ms < TWICE_MS => return,
+                _ => {}
+            }
+        }
+        if j.writes.len() >= MAX_ANNOUNCED {
+            j.drop_write();
+        }
+        j.unread += 1;
+        j.writes.push_back(Announce { at_ms: now_ms, done_ms: ended.then_some(now_ms), agent: agent.to_string(), folder: folder.to_string(), path });
+    }
+
+    /// What was announced during the last day, for generation `gen`; nothing when the journal is not its own.
+    pub fn heard(&self, gen: u64, now_ms: i64) -> Heard {
+        let mut j = self.journal();
+        if j.owner != Some(gen) {
+            return Heard::default();
+        }
+        j.expire(now_ms);
+        j.unread = 0;
+        Heard { writes: j.writes.iter().cloned().collect(), commands: j.commands.drain(..).collect(), lost: std::mem::take(&mut j.lost) }
     }
 
     /// Folder and files touched so far by a live session.

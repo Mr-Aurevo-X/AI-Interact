@@ -85,7 +85,12 @@ const live = new Set();
 let rafId = 0;
 function loop(now) {
   for (const f of live) f.tick(now);
-  rafId = live.size ? requestAnimationFrame(loop) : 0;
+  rafId = live.size ? next() : 0;
+}
+// Reduced effects: 10 images per second are enough for these creatures (their fastest gesture changes 9 times a second).
+function next() {
+  if (globalThis.document?.documentElement?.dataset?.effects !== 'reduced') return requestAnimationFrame(loop);
+  return setTimeout(() => requestAnimationFrame(loop), 100);
 }
 
 /** Mount a pixel creature canvas into host. Returns { set(state), dispose() }. */

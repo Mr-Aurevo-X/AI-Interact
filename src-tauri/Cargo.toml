@@ -11,15 +11,24 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 memcore-core = { path = "../crates/memcore-core" }
+memcore-hook = { path = "../crates/memcore-hook" }
 notify = "9.0.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-single-instance = "2"
 tiny_http = "0.12.0"
+
+# Same versions as Tauri: the notifications of the app window (src/notif.rs) and the folder window (src/coord_pick.rs).
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

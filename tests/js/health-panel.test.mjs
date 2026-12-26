@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { badgeCount, itemsOf, consigne, reasonOf, KINDS } from '../../ui/health-panel.js';
+import { createT } from '../../ui/i18n.js';
+import { badgeCount, cleanupPrompt, CLEAN_MAX, itemsOf, consigne, reasonOf, targetOf, KINDS } from '../../ui/health-panel.js';
 
 const h = (active) => ({
   items: [
@@ -28,4 +29,35 @@ test('one prompt per kind, with name and path', () => {
     assert.ok(reasonOf(it).length > 0);
   }
   assert.match(consigne({ kind: 'brokenLink', id: 'i', name: 'a', detail: 'zz' }), /\[\[zz\]\]/);
+});
+
+const many = (n, kind = 'orphan') => ({ items: Array.from({ length: n }, (_, i) => ({ kind, id: `C:/m/${kind}${i}.md`, name: `${kind}${i}`, detail: 'x' })), notRecalledActive: true, coverageDays: 40 });
+
+test('cleanup message: what misleads first, agreement asked before any change, limited size', () => {
+  const h = { ...many(1), items: [...many(1).items, ...many(1, 'contradiction').items] };
+  for (const lang of ['en', 'fr']) {
+    const t = createT(lang), p = cleanupPrompt(h, 'claude', t);
+    assert.ok(p.text.indexOf('contradiction0') < p.text.indexOf('orphan0'));
+    assert.ok(p.text.includes(t('clean.rule2')) && p.text.includes('C:/m/orphan0.md'));
+    assert.deepEqual([p.shown, p.total], [2, 2]);
+    assert.doesNotMatch(p.text, /\{\w+\}/);
+  }
+  const big = cleanupPrompt(many(CLEAN_MAX + 3), 'claude');
+  assert.deepEqual([big.shown, big.total], [CLEAN_MAX, CLEAN_MAX + 3]);
+  assert.match(big.text, /3 other points/);
+  assert.doesNotMatch(cleanupPrompt({ ...many(2, 'notRecalled'), notRecalledActive: false }).text, /notRecalled0/);
+});
+
+test('messages fit the AI: only an AI other than Claude is told what the files are', () => {
+  const format = createT('en')('clean.format'), it = many(1).items[0];
+  assert.ok(!cleanupPrompt(many(1), 'claude').text.includes(format) && !consigne(it).includes(format));
+  for (const a of ['codex', 'gemini', null]) {
+    assert.ok(cleanupPrompt(many(1), a).text.includes(format) && consigne(it, undefined, a).includes(format));
+  }
+});
+
+test('target: the AI picked while it is connected, else the latest, else none', () => {
+  assert.equal(targetOf(['codex', 'claude'], 'claude'), 'claude');
+  assert.equal(targetOf(['codex', 'claude'], 'gemini'), 'codex');
+  assert.equal(targetOf([], 'claude'), null);
 });

@@ -14,7 +14,7 @@
 //   B.update(dt, t, act) ; B.dispose()
 // All animation (fiber shimmer, sparks, twinkle) goes through uniforms.
 import { vertebraShape, cordPoints, tailEnd, tiltPoint, untiltPoint, PARTS, PART_CORD, PART_HIPPO, spineLabelBudget, topByPriority } from './spine-layout.js';
-import { layoutLabels } from './helix-layout.js';
+import { layoutLabels } from './label-layout.js';
 import { contextText, levelOf } from './context-meter.js';
 import { hippoPoints, fornixPoints, hippoRadius, beadSlot } from './hippo-layout.js';
 import { BRAIN_C, BRAIN_HUB, brainSurface } from './brain-layout.js';
@@ -429,7 +429,7 @@ export function createBody(THREE, { pxRatio = 1, glowMap, lite = false, mascot: 
       const el = document.createElement('div'); el.className = 'mc-lbl mc-branch';
       Object.assign(el.style, { whiteSpace: 'nowrap', display: 'none' });
       const line = document.createElementNS(SVGNS, 'polyline');
-      line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#8fa6bf'); line.setAttribute('stroke-width', '1'); line.setAttribute('stroke-opacity', '0.35'); line.style.display = 'none';
+      line.setAttribute('class', 'mc-branch-line'); line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#8fa6bf'); line.setAttribute('stroke-width', '1'); line.setAttribute('stroke-opacity', '0.35'); line.style.display = 'none';
       labelHost.appendChild(el); svg.appendChild(line);
       groupTags.push({ el, line });
     }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { waitLabel, ctxWarning, cardModel, newlyWaiting, badges, WARN_AT, CRIT_AT } from '../../ui/faces/control.js';
+import { waitLabel, ctxWarning, cardModel, newlyWaiting, badges, detailText, WARN_AT, CRIT_AT } from '../../ui/faces/control.js';
+import { createT } from '../../ui/i18n.js';
 
 const S = (o) => ({ id: 'a1b2c3d4', folder: 'D:\\Code\\X', name: 'X', state: 'idle', detail: '', subagents: 0, lastMs: 0, sinceMs: 0, ...o });
 
@@ -39,6 +40,23 @@ test('cardModel: folder, activity, sub-agents, wait, context, id', () => {
   assert.equal(m.sessionId, 'a1b2c3d4');
 });
 
+test('detailText: known words are translated, names are kept', () => {
+  const fr = createT('fr');
+  for (const d of ['Permission requested', 'Plan to approve', 'Wants to run a command', 'Wants to edit a file', 'Wants to edit lib.rs', 'Wants to use do_thing', 'Failed: Bash', 'API error', 'Command']) {
+    assert.equal(detailText(d), d, 'English gives back the backend text');
+    assert.notEqual(detailText(d, fr), d);
+  }
+  assert.equal(detailText('Wants to edit lib.rs', fr), 'Veut modifier lib.rs');
+  assert.equal(detailText('main.rs', fr), 'main.rs');
+  assert.equal(detailText('constructor', fr), 'constructor');
+  assert.equal(detailText(undefined, fr), '');
+});
+
+test('cardModel: only a Claude session can be shown in the Claude app', () => {
+  assert.equal(cardModel(S(), undefined, 0).canGo, true);
+  assert.equal(cardModel(S({ id: 'codex:a1' }), undefined, 0).canGo, false);
+});
+
 test('cardModel: no folder, no context, not waiting', () => {
   const m = cardModel(S({ folder: '', state: 'run' }), undefined, 5000);
   assert.equal(m.canOpenFolder, false);
@@ -60,7 +78,7 @@ test('newlyWaiting: only a transition into wait, never the first snapshot', () =
 
 test('badges: wait label and context warning per session id', () => {
   const m = badges([S({ id: 'a', state: 'wait', sinceMs: 0 }), S({ id: 'b', state: 'run' })], new Map([['b', { tokens: 170000, limit: 200000 }]]), 120000);
-  assert.deepEqual(m.get('a'), { wait: '2m', ctx: null, issues: 0 });
+  assert.deepEqual(m.get('a'), { wait: '2m', ctx: null, issues: 0, clashes: 0 });
   assert.equal(m.get('b').wait, null);
   assert.equal(m.get('b').ctx.level, 'warn');
 });
@@ -71,4 +89,15 @@ test('badges: tool issues per session id, none when absent or zero', () => {
   assert.equal(m.get('b').issues, 0);
   assert.equal(m.get('c').issues, 0);
   assert.equal(badges([S({ id: 'a', state: 'run' })], null, 0).get('a').issues, 0);
+});
+
+test('shared files: one sentence per file, a count on the tile, both languages', () => {
+  const list = [S({ id: 'aaaa1111', clashes: [{ file: 'main.rs', with: ['bbbb2222', 'cccc3333'] }] }), S({ id: 'bbbb2222', name: 'Y' })];
+  const names = new Map([['bbbb2222', 'Y']]);
+  assert.deepEqual(cardModel(list[0], null, 0, undefined, names).clashes, ['main.rs was also edited by Y, cccc3333 less than 30 minutes ago. Check that nothing was overwritten.']);
+  assert.match(cardModel(list[0], null, 0, createT('fr'), names).clashes[0], /^main\.rs a aussi été modifié par Y, cccc3333/);
+  assert.deepEqual(cardModel(list[1], null, 0).clashes, [], 'an older backend sends no list');
+  const b = badges(list, null, 0);
+  assert.equal(b.get('aaaa1111').clashes, 1);
+  assert.equal(b.get('bbbb2222').clashes, 0);
 });

@@ -9,10 +9,12 @@ export const BRAIN_HUB = { x: 0, y: 40, z: -8 };    // hub = tree root (antimatt
 export const STEM = { x: 0, y: -82, z: -44 };       // bottom of the brainstem
 export const STEM_TOP = { x: 0, y: 10, z: -28 };    // top of the brainstem
 
+/** Folds of the cortex at a point: about -1 deep in a sulcus .. 1 on a gyrus. */
+export const brainFold = (x, y, z) => Math.sin(x * 0.15 + Math.sin(z * 0.06) * 2.2) * Math.sin(y * 0.16 + Math.sin(x * 0.05) * 2) * Math.sin(z * 0.14 + Math.sin(y * 0.07) * 2.4);
+
 /** Point (x, y, z) inside the brain (two folded hemispheres, temporal lobes, cerebellum). */
 export function brainInside(x, y, z) {
-  const g = Math.sin(x * 0.15 + Math.sin(z * 0.06) * 2.2) * Math.sin(y * 0.16 + Math.sin(x * 0.05) * 2) * Math.sin(z * 0.14 + Math.sin(y * 0.07) * 2.4);
-  const fold = 1 + 0.055 * g;
+  const fold = 1 + 0.055 * brainFold(x, y, z);
   if (Math.abs(x) < 3 && y > 8) return false;   // longitudinal fissure
   for (const s of [-1, 1]) {
     const zt = z / 108, ry = 74 * (1 + 0.1 * zt), rx = 66 * (1 - 0.18 * Math.max(0, -zt));
@@ -76,9 +78,10 @@ const along = (d, s) => ({ x: BRAIN_C.x + d.x * s, y: BRAIN_C.y + d.y * s, z: BR
  * nodes: [{ id, parent (index, -1 for the root), isDir, depth }]. Children are sorted by id:
  * the list order makes no difference. Leaves on the surface (Hilbert order, contiguous subtrees),
  * folders pulled inward according to their depth, root at the hub.
+ * Another volume than the brain: `surface` (radius per direction), `lift` (leaves shifted upwards), `near` (their depth).
  * Returns: { pos: [{x,y,z}], cw: [display weight of folders, 0.8..1.2; 1 for files] }.
  */
-export function layoutBrainTree(nodes) {
+export function layoutBrainTree(nodes, { surface = brainSurface, lift = 0.18, near = 0.9 } = {}) {
   const n = nodes.length;
   const pos = new Array(n), cw = new Array(n).fill(1);
   if (!n) return { pos, cw };
@@ -108,8 +111,8 @@ export function layoutBrainTree(nodes) {
   })(root);
   // leaves on the surface (slightly raised, like Neural Core)
   for (const li of leaves) {
-    const d = norm({ x: dir[li].x, y: dir[li].y * 1.1 + 0.18, z: dir[li].z });
-    pos[li] = along(d, brainSurface(d.x, d.y, d.z) * (0.9 + hrand(nodes[li].id, 3) * 0.08));
+    const d = norm({ x: dir[li].x, y: dir[li].y * 1.1 + lift, z: dir[li].z });
+    pos[li] = along(d, surface(d.x, d.y, d.z) * (near + hrand(nodes[li].id, 3) * 0.08));
   }
   // folders: average of children, then pulled inward according to depth
   (function up(i) {
@@ -125,7 +128,7 @@ export function layoutBrainTree(nodes) {
     let v = { x: pos[i].x - BRAIN_C.x, y: pos[i].y - BRAIN_C.y, z: pos[i].z - BRAIN_C.z };
     if (v.x * v.x + v.y * v.y + v.z * v.z < 1) v = { x: hrand(nodes[i].id, 5) - 0.5, y: 0.4, z: hrand(nodes[i].id, 6) - 0.5 };
     v = norm(v); if (v.y < -0.2) v.y = -0.2; v = norm(v);
-    pos[i] = along(v, brainSurface(v.x, v.y, v.z) * Math.min(0.9, 0.5 + nodes[i].depth * 0.12));
+    pos[i] = along(v, surface(v.x, v.y, v.z) * Math.min(0.9, 0.5 + nodes[i].depth * 0.12));
   }
   // isolated node (empty folder or unknown parent): on the surface along its direction
   for (let i = 0; i < n; i++) if (!pos[i]) pos[i] = { ...BRAIN_C };

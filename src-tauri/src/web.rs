@@ -21,6 +21,12 @@ use tauri::{AppHandle, Manager};
 /// Default port of `ai-interact --browser`.
 pub const DEFAULT_PORT: u16 = 3646;
 
+/// Commands of the desktop app that browser mode never serves (the Claude app link, the coordination view, the projects page, the memory copy, the undo page and "Where was I?" are application-only).
+#[cfg(test)]
+pub const APP_ONLY: &[&str] = &["open_session", "get_coordination", "set_coordination", "mark_coordination_alerts", "read_coordination_doc", "show_coordination_doc", "write_coordination_resume", "list_coordination_papers", "tidy_coordination_papers", "choose_project_folder", "get_projects", "set_projects", "run_projects", "stop_projects", "copy_memory", "list_usb", "open_memory_copy",
+    "get_undo", "set_undo", "clear_undo", "undo_files", "undo_put_back", "undo_revert",
+    "get_resume", "resume_done", "clear_resume", "set_resume_memory", "open_resume_folder", "open_resume_session"];
+
 /// The commands the UI calls (and only those); everything else is 404.
 pub const API_ALLOW: &[&str] = &[
     "get_graph",
@@ -34,8 +40,14 @@ pub const API_ALLOW: &[&str] = &[
     "open_in_editor",
     "get_settings",
     "get_faces",
+    "get_handover",
+    "get_rules",
+    "set_rules",
     "open_session_folder",
     "set_notify_on_wait",
+    "set_notify_on_context",
+    "set_danger_alert",
+    "seen_danger",
     "set_hidden_projects",
     "set_code_roots",
     "set_mascot",
@@ -58,12 +70,14 @@ pub const API_ALLOW: &[&str] = &[
     "get_mascot",
     "list_mascots",
     "brain_online",
+    "app_version",
     "search",
     "get_tree",
     "get_code_scan",
     "memory_history",
     "claude_md_check",
     "recall",
+    "memory_weight",
     "switch_mode",
 ];
 
@@ -252,6 +266,9 @@ fn call(live: &Live, cmd: &str, args: &Value) -> Result<Value, String> {
         }
         "get_settings" => to_json(api::get_settings(live)),
         "get_faces" => to_json(live.faces()),
+        "get_handover" => to_json(crate::handover::read(live, &arg::<String>(args, "id")?)),
+        "get_rules" => to_json(crate::my_rules::get(live)),
+        "set_rules" => to_json(crate::my_rules::set(live, arg(args, "rules")?)?),
         "open_session_folder" => {
             api::open_session_folder(live, &arg::<String>(args, "id")?, |p| {
                 tauri_plugin_opener::open_path(p, None::<&str>).map_err(|e| format!("cannot open: {e}"))
@@ -259,6 +276,9 @@ fn call(live: &Live, cmd: &str, args: &Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "set_notify_on_wait" => to_json(api::set_notify_on_wait(live, arg(args, "on")?)?),
+        "set_notify_on_context" => to_json(api::set_notify_on_context(live, arg(args, "on")?)?),
+        "set_danger_alert" => to_json(api::set_danger_alert(live, arg(args, "kind")?, arg(args, "on")?)?),
+        "seen_danger" => to_json(api::seen_danger(live, arg(args, "id")?, arg(args, "upto")?)?),
         "set_hidden_projects" => to_json(api::set_hidden_projects(live, arg(args, "slugs")?)?),
         "set_code_roots" => to_json(api::set_code_roots(live, arg(args, "roots")?)?),
         "set_mascot" => to_json(api::set_mascot(live, arg(args, "value")?)?),
@@ -295,12 +315,14 @@ fn call(live: &Live, cmd: &str, args: &Value) -> Result<Value, String> {
         "get_mascot" => to_json(api::get_mascot(live)?),
         "list_mascots" => to_json(api::list_mascots()),
         "brain_online" => to_json(live.lock().brain_online),
+        "app_version" => to_json(crate::commands::app_version()),
         "search" => to_json(api::search(live, &arg::<String>(args, "query")?)),
         "get_tree" => to_json(live.tree()),
         "get_code_scan" => to_json(live.code_scan()),
         "memory_history" => to_json(crate::inspect::api::memory_history(live, &arg::<String>(args, "path")?)),
         "claude_md_check" => to_json(crate::inspect::api::claude_md_check(live)),
         "recall" => to_json(crate::inspect::api::recall(live, &arg::<String>(args, "query")?)),
+        "memory_weight" => to_json(crate::inspect::api::memory_weight(live)),
         // The page navigates by itself (web-shim.js); only the mode name is checked here.
         "switch_mode" => {
             let mode: String = arg(args, "mode")?;
@@ -548,10 +570,20 @@ mod tests {
 
     #[test]
     fn allow_list_covers_the_ui_and_nothing_else() {
-        let ui: Vec<String> = ["full.js", "compact.js", "tools-panel.js"]
-            .iter()
-            .map(|f| std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/").to_string() + f).unwrap())
-            .collect();
+        fn js_files(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n != "vendor") {
+                        js_files(&p, out);
+                    }
+                } else if p.extension().is_some_and(|x| x == "js") {
+                    out.push(std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        let mut ui: Vec<String> = Vec::new();
+        js_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui"), &mut ui);
         let mut called: Vec<String> = Vec::new();
         for src in &ui {
             for part in src.split("invoke(").skip(1) {
@@ -568,12 +600,16 @@ mod tests {
             ["hooks_install", "hooks_uninstall", "hooks_status"]
                 .map(String::from),
         );
+        // The application-only commands are called by the UI but never served here.
+        called.retain(|c| !APP_ONLY.contains(&c.as_str()));
+        assert!(ui.iter().any(|s| s.contains("get_coordination")), "the coordination page is read too");
+        assert!(APP_ONLY.iter().all(|c| ui.iter().any(|s| s.contains(&format!("invoke('{c}'")))), "no forgotten command");
         called.sort();
         called.dedup();
         let mut allow: Vec<String> = API_ALLOW.iter().map(|s| s.to_string()).collect();
         allow.sort();
         assert_eq!(allow, called, "API_ALLOW must be exactly what the UI invokes");
-        assert_eq!(API_ALLOW.len(), 42);
+        assert_eq!(API_ALLOW.len(), 50);
     }
 
     #[test]
@@ -587,6 +623,15 @@ mod tests {
         }
         assert!(call(&live, "nope", &serde_json::json!({})).unwrap_err().starts_with("unknown command"));
         assert!(!live.lock().paths.settings.exists(), "no hook written without the relay");
+    }
+
+    #[test]
+    fn some_commands_are_application_only() {
+        let (_tmp, live) = test_live();
+        for cmd in APP_ONLY {
+            assert!(!API_ALLOW.contains(cmd));
+            assert!(call(&live, cmd, &serde_json::json!({})).unwrap_err().starts_with("unknown command"), "{cmd}");
+        }
     }
 
     #[test]
@@ -728,6 +773,7 @@ mod tests {
 
         // An empty body is an empty args object.
         assert_eq!(post(port, "brain_online", "", "").0, 200);
+        assert!(post(port, "app_version", "", "").2.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
         assert_eq!(post(port, "not_allowed", "{}", "").0, 404);
         assert_eq!(post(port, "get_memory", "{\"path\":\"C:\\\\nope.md\"}", "").0, 400);
         let (status, _, body) = post(port, "get_memory", "{}", "");

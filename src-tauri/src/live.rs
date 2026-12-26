@@ -4,14 +4,14 @@
 
 use crate::code::{normalize_roots, CodeSet};
 use crate::diag::Diag;
-use crate::commands::{graph_dto, health_dto, CodeEventDto, FaceDto, FacesDto, GraphDto, HealthDto, SettingsDto, TreeDiffDto, TreeDto};
+use crate::commands::{graph_dto, health_dto, ClashDto, CodeEventDto, FaceDto, FacesDto, GraphDto, HealthDto, SettingsDto, TreeDiffDto, TreeDto};
 use memcore_core::backfill::backfill;
 use memcore_core::faces::{project_slug, Faces};
 use memcore_core::graph::{build_graph, folder_label};
 use memcore_core::health::{health, is_local_disk};
 use memcore_core::events::{brain_message_from_hook, classify_brain, classify_hook, is_memory_path, norm_path, MemEvent, MemEventKind};
 use memcore_core::memory::{parse_memory, Memory};
-use memcore_core::sessions::Sessions;
+use memcore_core::sessions::{is_agent, split_agent, Sessions};
 use memcore_core::projtree::ProjectTree;
 use memcore_core::stats::Journal;
 use serde_json::Value;
@@ -149,6 +149,13 @@ pub struct CachedMemory {
     /// Shown as-is (lossy) after its retry failed, with no earlier valid version: its first
     /// valid read is still its creation.
     forced_new: bool,
+}
+
+impl CachedMemory {
+    /// Size of the file as read.
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+    }
 }
 
 /// Outcome of re-reading one memory file.
@@ -346,7 +353,7 @@ pub struct Core {
     pub cache: MemCache,
     pub journal: Journal,
     pub sessions: Sessions,
-    faces: Faces,
+    pub(crate) faces: Faces,
     /// Journal immediately, but hold the start that would create a satellite in the UI.
     deferred_starts: HashMap<String, MemEvent>,
     pub settings: SettingsDto,
@@ -487,7 +494,9 @@ impl Core {
             return None;
         }
         let sid = e.session.as_ref()?;
-        if sid.starts_with("codex:") { return None; }
+        if split_agent(sid).0.is_some() {
+            return None; // only Claude loads this index by itself
+        }
         let cwd = e.path.as_ref()?.to_string_lossy().into_owned();
         let slug: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let index = self.paths.projects.join(slug).join("memory").join("MEMORY.md");
@@ -543,6 +552,12 @@ pub trait Emit: Send + Sync + 'static {
     fn tools(&self, _t: &crate::tools::ToolsDto) {}
     /// `mem://tool-progress`: the runs being executed, while they progress.
     fn tool_progress(&self, _p: &crate::tools::ToolProgressDto) {}
+    /// `mem://coordination`: the revision of the coordination snapshot (the application only, never browser mode).
+    fn coordination(&self, _revision: u64) {}
+    /// `mem://coordination-news`: what the user asked to be told of (the application only).
+    fn coordination_news(&self, _n: &[crate::coord::News]) {}
+    /// `mem://projects`: a project diagnosis started or ended (the application only, never browser mode).
+    fn projects(&self) {}
 }
 
 /// Forwards every emission to each of its emitters (the app windows, the browser-mode clients).
@@ -588,6 +603,15 @@ impl Emit for MultiEmit {
     fn tool_progress(&self, p: &crate::tools::ToolProgressDto) {
         self.0.iter().for_each(|e| e.tool_progress(p));
     }
+    fn coordination(&self, revision: u64) {
+        self.0.iter().for_each(|e| e.coordination(revision));
+    }
+    fn coordination_news(&self, n: &[crate::coord::News]) {
+        self.0.iter().for_each(|e| e.coordination_news(n));
+    }
+    fn projects(&self) {
+        self.0.iter().for_each(|e| e.projects());
+    }
 }
 
 /// What the `start_graph_emitter` thread still has to send.
@@ -614,27 +638,55 @@ impl GraphRequest {
 
 // ---------------------------------------------------------------- health
 
-/// `GetDriveTypeW` on `X:\`: fixed or removable only. Mapped network drives
-/// (`DRIVE_REMOTE`), CD-ROM, RAM disks and unknown drives are not local.
+/// `GetDriveTypeW` on `X:\`; 0 (unknown) for anything but a letter. Windows answers without touching the drive.
 #[cfg(windows)]
-pub fn drive_is_local(d: char) -> bool {
+fn drive_type(d: char) -> u32 {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetDriveTypeW(root: *const u16) -> u32;
     }
-    const DRIVE_REMOVABLE: u32 = 2;
-    const DRIVE_FIXED: u32 = 3;
     if !d.is_ascii_alphabetic() {
-        return false;
+        return 0;
     }
     let root: Vec<u16> = format!("{}:\\", d.to_ascii_uppercase()).encode_utf16().chain([0]).collect();
     // SAFETY: `root` is a valid NUL-terminated UTF-16 string that outlives the call.
-    let t = unsafe { GetDriveTypeW(root.as_ptr()) };
-    matches!(t, DRIVE_FIXED | DRIVE_REMOVABLE)
+    unsafe { GetDriveTypeW(root.as_ptr()) }
+}
+
+/// Fixed or removable only. Mapped network drives (`DRIVE_REMOTE`), CD-ROM, RAM disks and unknown drives are not local.
+#[cfg(windows)]
+pub fn drive_is_local(d: char) -> bool {
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    matches!(drive_type(d), DRIVE_FIXED | DRIVE_REMOVABLE)
+}
+
+/// A letter with nothing behind it now, such as an unplugged disk.
+#[cfg(windows)]
+pub fn drive_is_absent(d: char) -> bool {
+    const DRIVE_NO_ROOT_DIR: u32 = 1;
+    drive_type(d) == DRIVE_NO_ROOT_DIR
+}
+
+/// A USB stick or card.
+#[cfg(windows)]
+pub fn drive_is_removable(d: char) -> bool {
+    const DRIVE_REMOVABLE: u32 = 2;
+    drive_type(d) == DRIVE_REMOVABLE
+}
+
+#[cfg(not(windows))]
+pub fn drive_is_removable(_d: char) -> bool {
+    false
 }
 
 #[cfg(not(windows))]
 pub fn drive_is_local(_d: char) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn drive_is_absent(_d: char) -> bool {
     false
 }
 
@@ -679,6 +731,8 @@ pub struct Live {
     pub web: Arc<crate::web::SseHub>,
     /// Files touched per session, tool runs and their issues (the Tools page).
     pub tools: Arc<crate::tools::ToolsState>,
+    /// "Where was I?": the saved session records (own lock, never held with the core lock).
+    pub resume: Arc<crate::resume::ResumeStore>,
 }
 
 /// Saves a context limit learned by `ctxwatch` into `settings.json` (`contextLearned`). Not emitted as
@@ -708,6 +762,7 @@ impl Live {
         let ctx = Arc::new(crate::ctxwatch::ContextWatch::new(core.paths.projects.clone(), emit.clone()));
         ctx.set_policy(core.settings.limit_policy());
         let diag = Arc::new(Diag::new(&core.paths.data));
+        let resume = Arc::new(crate::resume::ResumeStore::open(&core.paths.data, now_ms()));
         let core = Arc::new(Mutex::new(core));
         ctx.set_on_learn(learned_limit_saver(core.clone()));
         Live {
@@ -727,6 +782,7 @@ impl Live {
             local_scan: Arc::default(),
             web,
             tools: Arc::default(),
+            resume,
         }
     }
 
@@ -831,6 +887,24 @@ impl Live {
         self.faces_at(now_ms())
     }
 
+    /// The faces again: a setting changed what they show.
+    pub fn refresh_faces(&self) {
+        self.emit_faces(now_ms());
+    }
+
+    /// "Seen" on the alerts of a session.
+    pub fn see_danger(&self, id: &str, upto: u64) {
+        let news = self.lock().faces.see_danger(id, upto);
+        if news {
+            self.refresh_faces();
+        }
+    }
+
+    /// Lends what each session did, in order (`memcore_core::facts`).
+    pub fn facts_view<R>(&self, f: impl FnOnce(&memcore_core::facts::Facts) -> R) -> R {
+        f(self.lock().faces.facts())
+    }
+
     fn faces_at(&self, now_ms: i64) -> FacesDto {
         let core = self.lock();
         let snap = core.faces.snapshot(now_ms);
@@ -838,7 +912,7 @@ impl Live {
             .into_iter()
             .map(|s| {
                 let name = if s.folder.is_empty() {
-                    let raw = s.id.strip_prefix("codex:").unwrap_or(&s.id);
+                    let raw = split_agent(&s.id).1;
                     let start = raw.char_indices().rev().nth(7).map_or(0, |(i, _)| i);
                     format!("Session {}", &raw[start..])
                 } else {
@@ -847,7 +921,8 @@ impl Live {
                     known.unwrap_or_else(|| folder_label(&s.folder, &core.settings.nicknames))
                 };
                 let state = serde_json::to_value(s.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-                FaceDto { id: s.id, folder: s.folder, name, state, detail: s.detail, subagents: s.subagents, last_ms: s.last_ms, since_ms: s.since_ms }
+                let clashes = s.clashes.into_iter().map(|c| ClashDto { file: c.file, with: c.with }).collect();
+                FaceDto { id: s.id, folder: s.folder, name, state, detail: s.detail, subagents: s.subagents, last_ms: s.last_ms, since_ms: s.since_ms, clashes, verdict: s.verdict, looping: s.looping, danger: s.danger.into_iter().filter(|a| core.settings.danger_alerts.allows(a.kind)).collect() }
             })
             .collect();
         FacesDto { sessions }
@@ -860,11 +935,20 @@ impl Live {
     /// Feeds one relayed hook payload to the face state machine; emits `mem://faces` on a change.
     /// Returns false for a late hook of an ended session, which nothing else should follow.
     pub fn on_hook_faces(&self, v: &Value, now_ms: i64) -> bool {
+        let text = |k: &str| v[k].as_str().unwrap_or("");
+        // Before the end is applied: it forgets the facts of the session.
+        if text("hook_event_name") == "SessionEnd" {
+            crate::resume::note(self, text("session_id"), text("cwd"), now_ms);
+        }
         self.update_faces(Some(v), now_ms);
         let ended = v["session_id"].as_str().is_some_and(|id| self.lock().faces.is_ended(id));
         if ended && v["hook_event_name"] != "SessionEnd" {
             return false;
         }
+        if text("hook_event_name") == "Stop" {
+            crate::resume::note(self, text("session_id"), text("cwd"), now_ms);
+        }
+        self.tools.announce(v, now_ms);
         if let Some(done) = self.tools.note_hook(v) {
             crate::tools::auto_run(self, done);
         }
@@ -874,6 +958,21 @@ impl Live {
     /// `mem://tools` for the app windows and the browser-mode clients.
     pub fn emit_tools(&self, t: &crate::tools::ToolsDto) {
         self.emit.tools(t);
+    }
+
+    /// `mem://coordination` for the app windows.
+    pub fn emit_coordination(&self, revision: u64) {
+        self.emit.coordination(revision);
+    }
+
+    /// `mem://coordination-news` for the app windows.
+    pub fn emit_coordination_news(&self, n: &[crate::coord::News]) {
+        self.emit.coordination_news(n);
+    }
+
+    /// `mem://projects` for the app windows.
+    pub fn emit_projects(&self) {
+        self.emit.projects();
     }
 
     /// `mem://tool-progress` for the app windows and the browser-mode clients.
@@ -1430,10 +1529,9 @@ fn hook_precheck(req: &tiny_http::Request, port: u16) -> Option<u16> {
 
 // Keep legacy Claude IDs intact for transcript lookup and backfill.
 fn scope_session(v: &mut Value) {
-    if v["agent"] == "codex" {
-        if let Some(id) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
-            v["session_id"] = Value::String(format!("codex:{id}"));
-        }
+    let Some(agent) = v["agent"].as_str().filter(|a| is_agent(a)) else { return };
+    if let Some(id) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
+        v["session_id"] = Value::String(format!("{agent}:{id}"));
     }
 }
 
@@ -1905,6 +2003,42 @@ mod tests {
     }
 
     #[test]
+    fn receiver_reports_a_file_edited_by_two_sessions() {
+        let (_tmp, paths) = setup();
+        let (live, rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        for id in ["one", "two"] {
+            post_hook(port, &serde_json::json!({"hook_event_name": "PostToolUse", "session_id": id, "cwd": "C:\\p", "tool_name": "Edit", "file": "C:\\p\\a.rs"}));
+        }
+        eventually("shared file", || rec.faces.lock().unwrap().last().is_some_and(|f| f.sessions.iter().filter(|s| !s.clashes.is_empty()).count() == 2));
+        let json = serde_json::to_value(live.faces()).unwrap();
+        let one = json["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "one").unwrap();
+        assert_eq!(one["clashes"], serde_json::json!([{"file": "a.rs", "with": ["two"]}]));
+    }
+
+    #[test]
+    fn receiver_gives_a_verdict_once_the_turn_has_ended() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
+        for (name, extra) in [
+            ("SessionStart", serde_json::json!({"source": "startup"})),
+            ("UserPromptSubmit", serde_json::json!({})),
+            ("PostToolUse", serde_json::json!({"tool_name": "Edit", "file": "C:\\p\\a.rs"})),
+            ("Stop", serde_json::json!({})),
+        ] {
+            let mut v = serde_json::json!({"hook_event_name": name, "session_id": "one", "cwd": "C:\\p"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            post_hook(port, &v);
+        }
+        eventually("verdict", || live.faces().sessions.first().is_some_and(|s| s.verdict.is_some()));
+        let json = serde_json::to_value(live.faces()).unwrap();
+        assert_eq!(json["sessions"][0]["verdict"], serde_json::json!({
+            "state": "notVerified", "reasons": [{"kind": "testsNotSeen", "count": 0, "files": [], "kinds": []}],
+            "files": 1, "docs": 0, "test": null, "build": null, "lint": null, "partial": false}));
+    }
+
+    #[test]
     fn face_name_uses_nickname() {
         let (_tmp, paths) = setup();
         let (live, _rec) = new_live(paths);
@@ -1981,6 +2115,18 @@ mod tests {
         assert_eq!(live.graph().sessions, vec!["late"]);
         live.tick_faces(t + 2_500);
         assert_eq!(live.graph().sessions, vec!["codex:x", "late"]);
+    }
+
+    #[test]
+    fn any_named_ai_gets_its_own_face_and_no_claude_memory() {
+        let (_tmp, paths) = setup();
+        let (live, _rec) = new_live(paths);
+        for (agent, id) in [("gemini", "x"), ("claude", "x"), ("Not A Name", "y")] {
+            dispatch_hook(&live, serde_json::json!({"agent": agent, "session_id": id, "hook_event_name": "SessionStart",
+                "cwd": "E:\\Code", "source": "startup"}), now_ms());
+        }
+        assert_eq!(live.graph().sessions, vec!["gemini:x", "x", "y"]);
+        assert_eq!(live.faces().sessions.len(), 3);
     }
 
     #[test]

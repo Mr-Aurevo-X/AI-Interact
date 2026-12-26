@@ -1,5 +1,9 @@
 //! Face state machine: one entry per live Claude Code session, fed with the relay's
 //! filtered hook payloads. Pure: no I/O and no clock (time comes in as `now_ms`).
+use crate::clash::{Clash, Edits};
+use crate::danger::{Alert, Watch};
+use crate::facts::{Facts, Verdict};
+use crate::looping::Loop;
 use crate::events::{READ_TOOLS, RUN_TOOLS, WRITE_TOOLS};
 use serde::Serialize;
 use serde_json::Value;
@@ -42,6 +46,14 @@ pub struct FaceSession {
     pub subagents: u32,
     pub last_ms: i64,
     pub since_ms: i64,
+    /// Files another live session edited too, a short time apart.
+    pub clashes: Vec<Clash>,
+    /// What its last turn proves, once it has ended and there is something to prove.
+    pub verdict: Option<Verdict>,
+    /// Set while it goes in circles in its current turn.
+    pub looping: Option<Loop>,
+    /// Risky things not yet seen (`danger.rs`), of every kind.
+    pub danger: Vec<Alert>,
 }
 
 /// A session tracked but not shown yet: a Codex fork, or a Codex session whose start is awaited.
@@ -74,6 +86,11 @@ struct Entry {
 pub struct Faces {
     sessions: HashMap<String, Entry>,
     ended: HashMap<String, Ended>,
+    edits: Edits,
+    /// Shared files of the visible sessions, as last computed.
+    clashes: HashMap<String, Vec<Clash>>,
+    facts: Facts,
+    watch: Watch,
 }
 
 /// Claude Code's project folder name: every non-ASCII-alphanumeric char becomes `-`.
@@ -111,6 +128,33 @@ fn tool_label(tool: &str) -> &str {
     }
 }
 
+/// What a permission request is about, in words: the kind of action and at most a file name, never the command.
+fn wish(tool: &str, file: &str) -> String {
+    let what = if file.is_empty() { "a file" } else { file };
+    if tool.is_empty() {
+        "Permission requested".into()
+    } else if let Some(ask) = question(tool) {
+        ask.into()
+    } else if RUN_TOOLS.contains(&tool) {
+        "Wants to run a command".into()
+    } else if WRITE_TOOLS.contains(&tool) {
+        format!("Wants to edit {what}")
+    } else if READ_TOOLS.contains(&tool) {
+        format!("Wants to read {what}")
+    } else {
+        format!("Wants to use {}", tool_label(tool))
+    }
+}
+
+/// Tools that only exist to ask the user something.
+fn question(tool: &str) -> Option<&'static str> {
+    match tool {
+        "AskUserQuestion" => Some("Question for you"),
+        "ExitPlanMode" => Some("Plan to approve"),
+        _ => None,
+    }
+}
+
 impl Entry {
     fn set(&mut self, state: FaceState, detail: &str, now_ms: i64) {
         if self.session.state != state {
@@ -137,8 +181,30 @@ impl Faces {
         self.ended.contains_key(id)
     }
 
+    /// What each session did, in order.
+    pub fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
+    /// The user has seen the alerts of a session up to this fact. True when the snapshot changed.
+    pub fn see_danger(&mut self, id: &str, upto: u64) -> bool {
+        let news = self.watch.see(id, upto);
+        if let Some(e) = self.sessions.get_mut(id).filter(|_| news) {
+            e.session.danger = self.watch.alerts(&self.facts, id);
+        }
+        news
+    }
+
     pub fn is_visible(&self, id: &str) -> bool {
         self.sessions.get(id).is_some_and(|e| e.pending.is_none())
+    }
+
+    /// Computes the shared files again. Returns true when they changed.
+    fn refresh_clashes(&mut self) -> bool {
+        let next = self.edits.clashes(|id| self.sessions.get(id).is_some_and(|e| e.pending.is_none()));
+        let changed = next != self.clashes;
+        self.clashes = next;
+        changed
     }
 
     /// Feeds one relayed hook payload. Returns true when the snapshot changed.
@@ -155,6 +221,10 @@ impl Faces {
             let end = self.ended.entry(id.to_string()).or_insert(Ended { at: now_ms, started });
             end.at = now_ms;
             end.started |= started;
+            self.edits.forget(id);
+            self.facts.forget(id);
+            self.watch.forget(id);
+            self.refresh_clashes();
             return gone.is_some_and(|e| e.pending.is_none());
         }
         if let Some(end) = self.ended.get(id) {
@@ -188,6 +258,10 @@ impl Faces {
                 subagents: 0,
                 last_ms: now_ms,
                 since_ms: now_ms,
+                clashes: Vec::new(),
+                verdict: None,
+                looping: None,
+                danger: Vec::new(),
             },
             pending_tools: 0,
             pending: (fork || awaits_start).then(|| Pending {
@@ -232,8 +306,8 @@ impl Faces {
                 e.pending_tools += 1;
                 let file = file_name(s("file"));
                 let named = if file.is_empty() { tool_label(tool) } else { file };
-                if tool == "AskUserQuestion" || tool == "ExitPlanMode" {
-                    e.set(FaceState::Wait, "Question for you", now_ms);
+                if let Some(ask) = question(tool) {
+                    e.set(FaceState::Wait, ask, now_ms);
                 } else if READ_TOOLS.contains(&tool) {
                     e.set(FaceState::Read, named, now_ms);
                 } else if WRITE_TOOLS.contains(&tool) {
@@ -256,9 +330,10 @@ impl Faces {
                 e.pending_tools = e.pending_tools.saturating_sub(1);
                 e.set(FaceState::Error, &format!("Failed: {}", tool_label(tool)), now_ms);
             }
-            "PermissionRequest" => e.set(FaceState::Wait, "Permission requested", now_ms),
+            "PermissionRequest" => e.set(FaceState::Wait, &wish(tool, file_name(s("file"))), now_ms),
             "Notification" => {
-                if s("notification_type") == "idle_prompt" {
+                // The notification follows the request it is about, which said more.
+                if s("notification_type") == "idle_prompt" || e.session.state == FaceState::Wait {
                     e.session.last_ms = now_ms;
                 } else {
                     e.set(FaceState::Wait, "Waiting for you", now_ms);
@@ -280,15 +355,33 @@ impl Faces {
             }
             _ => e.session.last_ms = now_ms,
         }
+        self.facts.on_hook(v, now_ms);
+        e.session.verdict = self.facts.verdict(id);
+        e.session.looping = crate::looping::alert(&self.facts, id);
+        self.watch.on_hook(v);
+        e.session.danger = self.watch.alerts(&self.facts, id);
         e.slept = false;
-        e.pending.is_none() && (created || was_pending || e.session != before)
+        let changed = e.pending.is_none() && (created || was_pending || e.session != before);
+        if event == "PostToolUse" && WRITE_TOOLS.contains(&tool) && !s("file").is_empty() {
+            self.edits.note(id, s("file"), cwd, now_ms);
+            return self.refresh_clashes() || changed;
+        }
+        changed
     }
 
     /// Time-based fallbacks and forgetting. Returns true when the snapshot would differ.
     pub fn tick(&mut self, now_ms: i64) -> bool {
         let mut changed = false;
         let before = self.sessions.len();
-        self.sessions.retain(|_, e| now_ms - e.session.last_ms < FORGET_AFTER_MS);
+        let (facts, watch) = (&mut self.facts, &mut self.watch);
+        self.sessions.retain(|id, e| {
+            let kept = now_ms - e.session.last_ms < FORGET_AFTER_MS;
+            if !kept {
+                facts.forget(id);
+                watch.forget(id);
+            }
+            kept
+        });
         changed |= self.sessions.len() != before;
         self.ended.retain(|_, end| now_ms - end.at < FORGET_AFTER_MS);
         for e in self.sessions.values_mut() {
@@ -321,6 +414,8 @@ impl Faces {
                 changed = true;
             }
         }
+        self.edits.expire(now_ms);
+        changed |= self.refresh_clashes();
         changed
     }
 
@@ -335,6 +430,7 @@ impl Faces {
                 if is_asleep(&s, now_ms) {
                     s.state = FaceState::Sleep;
                 }
+                s.clashes = self.clashes.get(&s.id).cloned().unwrap_or_default();
                 s
             })
             .collect();

@@ -14,6 +14,23 @@ pub fn short_id(id: &str) -> &str {
     }
 }
 
+/// The AI named at the start of a session key (`codex:<id>`, `gemini:<id>`…) and the id it uses itself. A key
+/// without a name is a Claude session.
+pub fn split_agent(key: &str) -> (Option<&str>, &str) {
+    match key.split_once(':') {
+        Some((agent, id)) if is_agent(agent) => (Some(agent), id),
+        _ => (None, key),
+    }
+}
+
+/// Same rule as the relay (`memcore-hook`, `is_agent`): a short lowercase word, neither `claude` nor `unknown`.
+pub fn is_agent(name: &str) -> bool {
+    name.len() <= 24
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && !matches!(name, "claude" | "unknown")
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Sessions {
     last_seen: HashMap<String, i64>,
@@ -40,5 +57,19 @@ impl Sessions {
             .collect();
         v.sort();
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_agent_is_read_from_the_start_of_the_key() {
+        assert_eq!(split_agent("codex:01-a"), (Some("codex"), "01-a"));
+        assert_eq!(split_agent("some-ai_2:x:y"), (Some("some-ai_2"), "x:y"));
+        for plain in ["01-a", "claude:x", "Bad:x", ":x", ""] {
+            assert_eq!(split_agent(plain), (None, plain));
+        }
     }
 }

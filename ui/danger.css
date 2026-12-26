@@ -1,0 +1,14 @@
+/* "Careful!": mark on the face and block on the session card. A sign and words, never colour alone. */
+.dg, .dg-mark { --dg: #ff7a59; }
+.ctl-badges > .dg-mark { color: #12060a; background: var(--dg); border-color: var(--dg); font-weight: 800; }
+.fb-tile.is-danger, .corner-cell.is-danger { outline: 2px solid #ff7a59; outline-offset: -2px; border-radius: 10px; }
+.dg { margin: 0 0 8px; padding: 7px 9px 8px; border-radius: 8px; border: 1px solid var(--dg); background: color-mix(in srgb, var(--dg) 12%, transparent); }
+.dg-head { display: flex; align-items: center; gap: 7px; color: var(--dg); font-size: .92rem; }
+.dg-sign { flex: none; width: 17px; height: 17px; border-radius: 50%; border: 1px solid currentColor; font-weight: 800; font-size: .72rem; line-height: 16px; text-align: center; }
+.dg-list { margin: 6px 0 0; padding-left: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.dg-list li::marker { color: var(--dg); }
+.dg-list li + li { margin-top: 4px; }
+.dg-what { font-weight: 700; }
+.dg-how, .dg-note { color: var(--muted); }
+.dg-note { margin: 6px 0 0; line-height: 1.4; }
+.dg .ctl-actions { margin-top: 8px; }

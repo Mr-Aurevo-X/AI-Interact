@@ -3,6 +3,8 @@
 // executed (progress, elapsed time, Stop) and a log of starts and ends with the report file path. A tool only ever comes from the settings: nothing is
 // read from a scanned project. All dynamic text goes through textContent.
 
+import { errorText } from './i18n.js';
+
 export const SCOPES = ['files', 'project', 'all', 'once'];
 export const FORMATS = ['raw', 'gitleaks', 'ruff', 'cargo-audit'];
 const PRESET_IDS = new Set(['gitleaks', 'ruff', 'cargo-audit']);
@@ -159,7 +161,7 @@ export function createToolsPanel(root, deps) {
     if (text != null) e.textContent = text;
     return e;
   };
-  const fail = (e) => deps.toast(String(e?.message ?? e), true);
+  const fail = (e) => deps.toast(errorText(t, e), true);
   const save = (next) => deps.invoke('set_tools', { tools: next }).then((s) => { tools = s?.tools ?? next; render(); }).catch(fail);
 
   function run(def, scope) {

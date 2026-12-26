@@ -2,12 +2,14 @@
 
 **A live, local window into what Claude Code remembers and does.** AI-Interact draws your Claude Code memory
 (memory files, `CLAUDE.md` rules, sessions) as a living 3D brain, shows one pixel-art face per running session
-in a corner of your screen, and can run your own code checks (gitleaks, ruff, cargo-audit…) on what the
-sessions touched. Codex sessions can show their faces too. Everything stays on your machine.
+in a corner of your screen, and helps you check, undo and hand over what the sessions did. It can also run your own code
+checks (gitleaks, ruff, cargo-audit…) and follow a job shared by several AIs. Codex sessions, and any other AI that can run a
+command, can show their faces too. Everything stays on your machine.
 
 ![AI-Interact demo](docs/media/ai-interact-demo.gif)
 
-Full demo video (about one minute): [docs/media/ai-interact-demo.mp4](docs/media/ai-interact-demo.mp4).
+Full demo video (about one minute): [docs/media/ai-interact-demo.mp4](docs/media/ai-interact-demo.mp4). It was recorded with
+1.0.0: three of the brain styles it shows have been replaced since, and what 2.0.0 adds is not in it.
 
 AI-Interact is the **final version** of [ai-brain-visualizer](https://github.com/Mr-Aurevo-X/ai-brain-visualizer)
 and [Memory Core](https://github.com/Mr-Aurevo-X/Memory-Core): everything both of them did, in one app,
@@ -37,18 +39,24 @@ finished and pushed further.
 9. [Brain styles](#brain-styles)
 10. [Faces](#faces)
 11. [The corner window and shortcuts](#the-corner-window-and-shortcuts)
-12. [Tools: gitleaks, ruff, cargo-audit and your own](#tools-gitleaks-ruff-cargo-audit-and-your-own)
-13. [Every setting](#every-setting)
-14. [Command line](#command-line)
-15. [Coming from Memory Core](#coming-from-memory-core)
-16. [Privacy and network](#privacy-and-network)
-17. [Troubleshooting](#troubleshooting)
-18. [Uninstall](#uninstall)
-19. [Set it up with an AI assistant](#set-it-up-with-an-ai-assistant)
-20. [Linux and macOS](#linux-and-macos)
-21. [Development](#development)
-22. [Support the project](#support-the-project)
-23. [License](#license)
+12. [Checking what a session did](#checking-what-a-session-did)
+13. [Undo what the AI did](#undo-what-the-ai-did)
+14. [Where was I?](#where-was-i)
+15. [Working on the memory](#working-on-the-memory)
+16. [Coordination: several AIs on one job](#coordination-several-ais-on-one-job)
+17. [Project health](#project-health)
+18. [Tools: gitleaks, ruff, cargo-audit and your own](#tools-gitleaks-ruff-cargo-audit-and-your-own)
+19. [Every setting](#every-setting)
+20. [Command line](#command-line)
+21. [Coming from Memory Core](#coming-from-memory-core)
+22. [Privacy and network](#privacy-and-network)
+23. [Troubleshooting](#troubleshooting)
+24. [Uninstall](#uninstall)
+25. [Set it up with an AI assistant](#set-it-up-with-an-ai-assistant)
+26. [Linux and macOS](#linux-and-macos)
+27. [Development](#development)
+28. [Support the project](#support-the-project)
+29. [License](#license)
 
 ---
 
@@ -62,6 +70,9 @@ finished and pushed further.
   project's galaxy (its memories); **Esc** or **← Overview** brings you back.
 - **The memory (hippocampus).** Memory files and `CLAUDE.md` rings. Memories that Claude Code loads into a
   session flash when they are recalled.
+- **Map.** The same memories without 3D: one bubble per project, or a list to sort.
+- **Session card** (click a face): what the session changed, whether it is really done, what it waits for, and what needs care.
+- **Coordination** (off until you turn it on): several AIs on one job, who does what and what waits for you.
 - **Side panel.** Three tabs:
   - **Activity**: what the AI is doing right now, files written today, live sessions with their context
     gauge (how full each session's context window is);
@@ -73,7 +84,7 @@ finished and pushed further.
 
 **Corner window (compact mode).** A small always-on-top window in a corner of the screen, with two modes:
 
-- **Faces**: one pixel-art face per live session, with the project name, the agent (Claude or Codex) and what
+- **Faces**: one pixel-art face per live session, with the project name, the agent (Claude, Codex or another) and what
   the session is doing (thinking, reading, writing, running a command, waiting for you, done, error…). A small
   satellite orbits the face for each sub-agent the session runs.
 - **Brain**: a small live brain.
@@ -92,11 +103,15 @@ folders. A console shows the progress live, and the report is saved with its pat
 |---|---|---|
 | **Reads** | `~/.claude/projects/**` | Memory files. From session transcripts: paths, timestamps, session and tool ids, session titles, model name and token counts. **Never message content.** |
 | **Reads** | `CLAUDE.md` files loaded by Claude Code | To draw the rule rings. |
+| **Reads** | The Claude app's list of Code sessions (`claude-code-sessions`) | Only when you press **Go to session** on a face: the session id and its last activity, to open the right session. |
 | **Reads** | Your code folders | File names, sizes and line counts. Never sent anywhere. |
-| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. |
+| **Reads** | Coordination documents | Only when the [Coordination view](#coordination-several-ais-on-one-job) is on: known file names in the folders you named, and `git status` of the projects you listed. |
+| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json` and `coordination-journal.json`, `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
 | **Writes** | `~/.claude/settings.json` | **Only** when you press Install / Repair / Remove hooks, and always after a backup in `%LOCALAPPDATA%\AI-Interact\backups\`. |
+| **Writes** | Your project folders | **Only on your click**: **Put back** and **Undo this** ([Undo](#undo-what-the-ai-did)), a takeover document you confirm, or coordination documents you send to the Recycle Bin ([Coordination](#coordination-several-ais-on-one-job)). |
+| **Writes** | A new folder you choose | Only for **Take the memory to another PC**. |
 
-Your memories, your `CLAUDE.md` files and your code are **never modified**.
+Your memories and your `CLAUDE.md` files are **never modified**. Your code is never modified unless you ask to put a file back.
 
 ---
 
@@ -144,13 +159,13 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay used by Claude Code (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_1.1.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.0.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
 
 To update later: quit AI-Interact, `git pull`, run the same two build commands, start it again, then press
-**Repair hooks** if the button shows it (coming from 1.0.0, it does: the relay changed). What changed: [CHANGELOG.md](CHANGELOG.md).
+**Repair hooks** if the button shows it (coming from 1.0.0 or 1.1.0, it does: the relay changed). What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -197,7 +212,7 @@ Other launch option: `--compact` starts directly in the corner window (used by *
    starts.
 4. **Add a code folder**: menu ⚙ → **Settings…** → **Code folders**, paste a path such as `C:\Projects`,
    press **Add**. The brain grows from it. Details: [Code folders](#code-folders).
-5. **Pick a look**: Settings → **Brain style** (Neural, Circuit, Helix, Swarm) and **Theme**.
+5. **Pick a look**: Settings → **Brain style** (Neural, Strings, Atom, Tokamak) and **Theme**.
 6. **Pick faces**: menu ⚙ → **Face styles…**. Details: [Faces](#faces).
 7. Work with Claude Code as usual and watch.
 
@@ -221,10 +236,11 @@ runs where, which tool it uses on which file, which memories it loads, when it w
 4. leaves every other hook alone, and refuses (changing nothing) if `settings.json` is not valid JSON.
 
 The relay reads the event, keeps only a small allow-listed summary (event name, session id, folder, tool name
-and tool call id, the path of the file a tool works on, why a session started or a rule was loaded, the kind of
-a notification, never its text), sends it to `127.0.0.1:3545`, prints nothing and always exits 0. If the
+and tool call id, the paths of the files a tool works on, why a session started or a rule was loaded, the kind of
+a notification, never its text, and what a shell command was for: test, build, delete, send…, with an opaque key), sends it to `127.0.0.1:3545`, prints nothing and always exits 0. If the
 app is closed or busy, it stops trying after 0.8 second, so it never blocks Claude Code.
-**Prompts, commands and file contents are never forwarded.**
+**Prompts, the text of commands and file contents are never forwarded.** When [Undo](#undo-what-the-ai-did) is on, the relay also keeps a
+copy of a file on this PC just before an AI changes it.
 
 The button's label follows the state:
 
@@ -272,6 +288,20 @@ What differs from Claude Code:
 
 To stop, remove these entries from `hooks.json`: the **Remove hooks** button only handles Claude Code.
 
+### Any other AI (optional)
+
+Any AI tool that can run a command on its events can feed the same relay, under its own name:
+`ai-interact-hook.exe --agent <name>`. The name is a lowercase word of up to 24 characters (letters, digits,
+`-`, `_`), for example `gemini`. Its sessions get their own faces, badge, color, satellites and activity lines.
+
+The command must receive on its standard input the same JSON as a Claude Code hook: `session_id`,
+`hook_event_name` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd`…), `cwd`,
+`tool_name` and `tool_input`. A tool that uses other names needs a small script in between. Only Claude Code and Codex
+have been tried.
+
+The memories, rules and problems shown are those Claude Code keeps on this PC. The cleanup message of the **Health** tab
+works with any AI: for another one than Claude, it explains what these files are.
+
 ---
 
 ## Code folders
@@ -296,14 +326,14 @@ How the brain is laid out: projects are placed by their real folder, so the shap
 
 ## Brain styles
 
-Settings → **Brain style**, or menu ⚙ → **Next brain style**:
+Menu ⚙ → **Settings** → **Brain style**:
 
 | Style | Look |
 |---|---|
 | **Neural** (default) | Glowing fibres and neurons; activity fires along the nerves. |
-| **Circuit** | A futuristic 3D printed circuit with constellations; traffic flows in the traces only when the AI acts, to the place it acts on. |
-| **Helix** | Neurons around a twisting body that follows your folder tree. |
-| **Swarm** | A living particle swarm that gathers where the activity is. |
+| **Strings** | String theory: your code on the folded shape of the hidden dimensions, each project a vibrating string, its memories are beads on it. |
+| **Atom** | Your files are the balls of the nucleus, your projects are the electrons, on the shells of a real atom. |
+| **Tokamak** | A fusion reactor: your code is the ring of plasma held by its magnets, your projects orbit around it. |
 
 All four show the same data. Only one 3D view runs at a time, to keep memory use low.
 **Theme** (Neon or Soft) changes the colours of the whole interface.
@@ -321,6 +351,9 @@ One face per live session, Claude Code or [Codex](#codex-sessions-optional). Men
 
 Each face reacts to its session: idle, think, read, write, run, error, done, wait (it needs you), sleep.
 A satellite orbits the face for each running sub-agent.
+
+The context gauge warns you: from 80 % the face sweats, from 90 % the drop turns red. **Same file** shows on two sessions that edited
+the same file less than 30 minutes apart.
 
 Optional: Settings → **Notify when a session waits** shows a desktop notification when a session starts
 waiting for you and no AI-Interact window has focus.
@@ -343,6 +376,105 @@ to what is behind it), **Launch at startup** (starts in the corner window when y
 To change a shortcut, quit AI-Interact, edit `%LOCALAPPDATA%\AI-Interact\settings.json` (`"shortcut"` and
 `"facesShortcut"`, for example `"Ctrl+Shift+F9"`), then start it again. If both are the same key,
 compact/full wins.
+
+---
+
+## Checking what a session did
+
+Click a face to open the card of its session.
+
+- **Really done?** After a session says it has finished: which tests, builds and checks were seen, how they ended, and whether files
+  changed after them. "Not verified" means that nothing was seen, not that the work is wrong.
+- **Going in circles**: the same command again and again, the same failure, or one file rewritten many times.
+- **Careful!** A red mark when a session runs a command that can delete many things at once, sends something online, writes outside the
+  folder it started in, or changes what an AI is allowed to do. Any other deletion can be told too (off at first). Nothing is
+  blocked or delayed. One switch per kind in Settings.
+- **Hand over**: copies a message for another AI or a new session: files changed, last test and build results, what is left to check.
+  AI-Interact does not know the goal: ask the current AI for it, and paste it at the marked place.
+- **Go to session**: shows a Claude session in the Claude app (application only). This link is not documented by Anthropic and may
+  stop working after an update of the Claude app.
+
+Menu ⚙ → **My rules…**: pick rules (never send anything online, never delete by command, never install anything, run the tests
+after changing code, stay in the project folder, never change a folder you name). For each open session the page says **Followed so
+far**, **Not followed** or **Cannot tell**, and why. It does not read your `CLAUDE.md`: a button copies the rule for you to paste there.
+
+All this comes from the hooks, so it is only as complete as they are. It is a help, not a proof.
+
+---
+
+## Undo what the AI did
+
+Menu ⚙ → **Undo what the AI did…**, or **Changed files** on a session card. **Off until you turn it on**, application only.
+
+- The first version of each file an AI changes is kept, for each session. **Put back** restores one file, or every file of the
+  session that only the AI touched. If a file changed since, the page asks. A file made by the AI goes to the Recycle Bin.
+- What is replaced is kept too: **Undo this** brings it back.
+- **Not covered**: files changed by a command (script, build, deletion in a terminal).
+- **Never copied**: `.env*`, keys, certificates, credentials, the folders of the AIs, `.git`, links, network places. They are listed.
+- Limits: 5 MB per file, 300 MB in all, 500 files per session, 14 days. The copies stay on this PC and are not encrypted.
+
+It does not replace Git or a backup.
+
+---
+
+## Where was I?
+
+Menu ⚙ → **Where was I?** (application only): project by project, what the sessions changed last and what is left to check, with **Go to session**,
+**Open folder**, **Copy a message to resume** and **Done**. After 4 hours or more without work, a line on the map points to it.
+
+It keeps folders, session ids, times, file names, test and build results for 30 days, never messages, commands or file contents.
+**Keep this list** turns it off, **Clear the list** erases it.
+
+---
+
+## Working on the memory
+
+- **Map** (next to **Brain**): one bubble per project, one circle per memory, larger when it is read more often. Orange means to check,
+  hollow means not read again. **List** shows the same as a table.
+- **Act on this memory** (memory card): **Correct it**, **Merge it**, **Out of date**. Each copies a message for the AI of your choice. The app
+  changes no memory itself.
+- **Sort the memory**: the memories never read again, five at a time, then one message for your AI.
+- **Take the memory to another PC** (application only): copies every memory and `CLAUDE.md` into a new folder and checks each file.
+  Conversations are not copied, and nothing is encrypted. On the other PC, the AI reads `READ-ME-FIRST.md`.
+- The **Memory** tab shows what each project loads before your first message, in estimated tokens.
+
+---
+
+## Coordination: several AIs on one job
+
+When Claude, Codex or others share a job, they can agree through plain files in an `AI-Coordination` folder of the project: who does what,
+which files are reserved, who has finished. This view reads those files and tells you what waits for you. **Off until you turn
+it on**, application only.
+
+1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced). Copy
+   the message into a conversation of the AI that leads. That AI creates the documents, not the app.
+2. **Cards**: one per job. Who does what, finished tasks, what waits for a decision, and the one-sentence message to pass on.
+   For an AI that cannot read this disk, **Prepare for …** gathers the documents in one text and lists what looks sensitive in it.
+   Read it before you send it.
+3. **To check** (figure at the top): a report nobody handled, two AIs with the same files, a job without news. Notifications are optional.
+4. **Go on or hand over**: a document for a new conversation or another AI. You see it and correct it first.
+5. **Closing**, then **Clean up the documents**: nothing is ticked at first, and what you tick goes to the Recycle Bin.
+
+Good to know:
+
+- To turn it on, name the coordination folder, the projects to follow and the **forbidden folders** (at least one), which are never read.
+- The app sends nothing, starts no AI and never closes a job. A percentage counts finished tasks; without a clear count there is none.
+- **The messages and documents it prepares are in French**, whatever the language of the interface. You can edit them before copying.
+  Documents written in English with the status codes (`in_progress`, `waiting_review`, `completed`…) are read as well.
+- Emergency stop: create an empty file `%LOCALAPPDATA%\AI-Interact\coordination.off`.
+
+---
+
+## Project health
+
+Menu ⚙ → **Project health…** (application only) shows a diagnosis of your projects, written by **a script of yours**. AI-Interact does not come
+with one: without a script or a report, the page stays empty.
+
+- The report is a JSON file in the format `doctor.report/2`. The fields are those read by `crates/memcore-core/src/doctor.rs`, with
+  examples in `crates/memcore-core/tests/doctor_tests.rs`.
+- **Run a diagnosis** starts your PowerShell script with `-Wide -OutFile <file>`, plus `-Ci` and `-Audit` when ticked. It is stopped after
+  10 minutes (30 with the audit), or by **Stop**.
+- Suggestions are text to read: the app never runs them.
 
 ---
 
@@ -403,9 +535,13 @@ Menu ⚙ → **Settings…**:
 |---|---|---|
 | **Language** | English, Français | Interface language. |
 | **Theme** | Neon, Soft | Colours of the whole interface. |
-| **Brain style** | Neural, Circuit, Helix, Swarm | See [Brain styles](#brain-styles). |
+| **Brain style** | Neural, Strings, Atom, Tokamak | See [Brain styles](#brain-styles). |
+| **Names on the map** | projects and folders, projects only, hidden | What is written on the brain. |
+| **Reduced effects** | on / off | Fewer frames, a lighter glow, no automatic rotation, and nothing drawn when nothing happens. |
 | **Context limit** | Auto, 200k, 1M | Size used for the context gauge of each session. Auto uses the session's model, or the size at which Claude Code last compacted it. |
 | **Notify when a session waits** | on / off | Desktop notification when a session needs you. |
+| **Notify when the context is nearly full** | on / off | Desktop notification at 80 %, then 90 %. |
+| **Warn: …** | one switch per kind | The [Careful!](#checking-what-a-session-did) warnings. |
 | **Code folders** | paths | Folders that grow the brain. |
 | **Mascot** | None, robot, custom file | A small mascot at the base of the brain that hops on activity. A custom file is a png, gif, svg, webp or a JSON pixel sprite (see `ui/mascots/robot.json`), 2 MB at most. |
 | **Memories shown** | types, projects | Anything unchecked disappears from the map and the results, and stays hidden at the next launch. **Show all** resets it. |
@@ -473,6 +609,7 @@ Details and hardening: [SECURITY.md](SECURITY.md).
 | Symptom | Fix |
 |---|---|
 | No faces, no live activity | Install the hooks, then start a **new** Claude Code session. If the button says **Repair hooks**, press it. |
+| "Really done?", "Careful!" or "My rules" know nothing | Press **Repair hooks**: the relay in use is older than the app. |
 | No face for a Codex session | Check `hooks.json` ([Codex sessions](#codex-sessions-optional)), approve the hooks in Codex, then open a new session. |
 | Hooks worked, then stopped after a rebuild | Press **Repair hooks** (refreshes the relay copy in `bin\`). |
 | The brain is empty | Add a code folder (Settings → Code folders). |
@@ -552,7 +689,7 @@ Layout:
 |---|---|
 | `crates/memcore-core` | Pure logic: memory graph, health, code tree, events, tools and reports. |
 | `crates/memcore-hook` | The hook relay (`ai-interact-hook.exe`). |
-| `src-tauri` | The Tauri app: windows, tray, hooks install, live state, browser mode, tool runner. |
+| `src-tauri` | The Tauri app: windows, tray, hooks install, live state, browser mode, tool runner, undo, coordination. |
 | `ui/` | Vanilla JavaScript and three.js (vendored); the only folder bundled in the app. |
 | `tests/js/` | JavaScript tests. |
 

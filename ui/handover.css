@@ -1,0 +1,28 @@
+/* "Hand over": the button of the session card and its panel. */
+.ctl-card .mc-btn.ho-open.is-urgent { display: block; width: 100%; margin: 0 0 8px; padding: 6px 9px; color: #ffd166; border-color: #ffd166; background: rgba(255, 209, 102, .14); font-weight: 800; }
+.ctl-card .mc-btn.ho-open.is-urgent.is-crit { color: #ff8fa3; border-color: #ff5c7a; background: rgba(255, 92, 122, .16); }
+.ho-back { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 8px; background: rgba(4, 6, 10, .7); }
+.ho-back[hidden] { display: none; }
+.ho-panel { display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; width: 100%; max-width: 560px; max-height: 100%; overflow: auto; padding: 12px 14px; border-radius: 12px;
+  background: rgba(10, 13, 20, .99); border: 1px solid rgba(0, 229, 255, .45); box-shadow: 0 10px 40px rgba(0, 0, 0, .7); font: .8rem var(--mono); color: var(--text); }
+.ho-panel p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.ho-panel [hidden] { display: none; }
+.ho-head { display: flex; align-items: center; gap: 8px; }
+.ho-head b { font-size: .95rem; }
+.ho-who { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ho-x { background: none; border: 0; color: var(--muted); font-size: 1.2rem; line-height: 1; cursor: pointer; }
+.ho-x:hover, .ho-x:focus-visible { color: var(--text); }
+.ho-note, .ho-what, .ho-hidden { color: var(--muted); }
+.ho-choices, .ho-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ho-panel .mc-btn { font: 600 .76rem var(--mono); color: var(--text); background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .16); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+.ho-panel .mc-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .1); }
+.ho-panel .mc-btn:disabled { opacity: .5; cursor: default; }
+.ho-panel .mc-btn.ho-choice { flex: 1 1 150px; }
+.ho-panel .mc-btn.ho-choice.is-on { border-color: var(--cyan, #00e5ff); background: rgba(0, 229, 255, .14); }
+.ho-panel .mc-btn.ho-copy { border-color: var(--cyan, #00e5ff); }
+.ho-panel :focus-visible { outline: 2px solid var(--cyan, #00e5ff); outline-offset: 1px; }
+.ho-preview { flex: 1 1 auto; min-height: 96px; width: 100%; box-sizing: border-box; resize: vertical; padding: 8px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(0, 0, 0, .35); color: var(--text); font: .75rem/1.45 var(--mono); }
+.ho-reveal { display: flex; align-items: center; gap: 6px; }
+.ho-status { min-height: 1.2em; color: #5fe3a1; }
+.ho-status.is-error { color: #ff8fa3; }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STRINGS, LANGS, createT, normLang, normTheme, THEMES } from '../../ui/i18n.js';
+import { readFileSync, readdirSync } from 'node:fs';
+import { STRINGS, LANGS, createT, errorText, normLang, normTheme, THEMES } from '../../ui/i18n.js';
 
 test('English is the default and the fallback', () => {
   assert.equal(normLang(undefined), 'en');
@@ -44,4 +45,33 @@ test('theme names are checked', () => {
   assert.equal(normTheme('soft'), 'soft');
   assert.equal(normTheme('pink'), 'neon');
   assert.equal(normTheme(null), 'neon');
+});
+
+test('refusals of the program are shown in the chosen language, other errors as they came', () => {
+  const fr = createT('fr'), en = createT('en');
+  assert.equal(errorText(fr, 'memory not found'), 'souvenir introuvable');
+  assert.equal(errorText(fr, 'code folder refused (drive root, too large): D:\\. Pick a subfolder.'),
+    "dossier de code refusé (un disque entier, c'est trop grand) : D:\\. Choisis un sous-dossier.");
+  assert.equal(errorText(fr, new Error('settings not saved: Access denied')), 'réglages non enregistrés : Access denied');
+  assert.equal(errorText(fr, 'something new'), 'something new');
+  assert.equal(errorText(fr, 'code folder ignored (inside C:\\a): C:\\a\\b'), 'dossier de code ignoré (déjà compris dans C:\\a) : C:\\a\\b'.replace(' : ', ': '));
+  for (const k of Object.keys(STRINGS.en).filter((x) => x.startsWith('no.'))) {
+    const raw = STRINGS.en[k].replace('{x}', 'C:\\a');
+    assert.equal(errorText(en, raw), raw, k);
+    assert.equal(errorText(fr, raw), fr(k, { x: 'C:\\a' }), k);
+  }
+});
+
+test('the refusals looked for are the ones the program really sends', () => {
+  const dir = new URL('../../src-tauri/src/', import.meta.url);
+  const rust = readdirSync(dir).filter((f) => f.endsWith('.rs')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n');
+  for (const [k, text] of Object.entries(STRINGS.en)) {
+    if (k.startsWith('no.')) for (const part of text.split('{x}')) assert.ok(rust.includes(part), `${k}: ${part}`);
+  }
+});
+
+test('no message of the full window is written outside the string table', () => {
+  const src = readFileSync(new URL('../../ui/full.js', import.meta.url), 'utf8');
+  assert.deepEqual(src.match(/toast\((?:`|'|"|String)[^\n]*/g) ?? [], []);
+  for (const [, key] of src.matchAll(/\bt\('((?:msg|ask)\.\w+)'/g)) assert.ok(STRINGS.en[key], key);
 });

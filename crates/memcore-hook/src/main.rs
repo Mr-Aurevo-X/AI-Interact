@@ -1,14 +1,14 @@
 #![windows_subsystem = "windows"]
-//! Silent relay for Claude Code hooks: reads stdin, keeps only an allow-listed summary of it
+//! Silent relay for the hooks of Claude Code, and of any other AI that names itself with `--agent <name>`: reads stdin, keeps only an allow-listed summary of it
 //! (see `filter`) and POSTs that to http://127.0.0.1:<AIINTERACT_PORT|3545>/hook, prints nothing,
-//! always exits 0.
+//! always exits 0. When the user turned "Undo" on, `backup` first keeps the file an AI is about to change.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use memcore_hook::filter::filter;
+use memcore_hook::filter::{filter, is_agent};
 
 const DEFAULT_PORT: u16 = 3545;
 const TIMEOUT: Duration = Duration::from_millis(800);
@@ -111,13 +111,14 @@ fn read_stdin_bounded() -> Option<Vec<u8>> {
 
 fn run() {
     let Some(raw) = read_stdin_bounded() else { return };
+    memcore_hook::backup::keep(&raw);
     if let Some(body) = filter(&raw) {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         if args.first().is_some_and(|a| a == "--agent") {
             match args.get(1).and_then(|a| a.to_str()) {
-                Some("codex") => {
+                Some(agent) if is_agent(agent) => {
                     let Ok(mut event) = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body) else { return };
-                    event.insert("agent".into(), "codex".into());
+                    event.insert("agent".into(), agent.into());
                     if let Ok(bytes) = serde_json::to_vec(&event) {
                         post(port(), &bytes);
                     }

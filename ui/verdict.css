@@ -1,0 +1,13 @@
+/* "Really done?": mark on the face and block on the session card. Each state has its own sign: colour is never alone. */
+.vd, .vd-mark { --vd: #a9b4c6; }
+.vd.is-checked, .vd-mark.is-checked { --vd: #5fe3a1; }
+.vd.is-tocheck, .vd-mark.is-tocheck { --vd: #ffd166; }
+.ctl-badges > .vd-mark { color: var(--vd); min-width: 8px; text-align: center; font-weight: 800; }
+.vd { margin: 0 0 8px; padding: 7px 9px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--vd) 45%, transparent); background: color-mix(in srgb, var(--vd) 8%, transparent); }
+.vd-head { display: flex; align-items: center; gap: 7px; color: var(--vd); font-size: .86rem; }
+.vd-sign { flex: none; width: 17px; height: 17px; border-radius: 50%; border: 1px solid currentColor; font-weight: 800; font-size: .72rem; line-height: 16px; text-align: center; }
+.vd-sum { margin: 4px 0 0; line-height: 1.4; }
+.vd ul { margin: 6px 0 0; padding-left: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.vd-reasons li::marker { color: var(--vd); }
+.vd .vd-facts { color: var(--muted); }
+.vd .ctl-actions { margin-top: 8px; }

@@ -61,7 +61,7 @@ impl Diag {
         let id = v["session_id"].as_str().unwrap_or("");
         let next = st.sessions.len() + 1;
         let number = *st.sessions.entry(id.to_string()).or_insert(next);
-        let agent = if id.starts_with("codex:") { "codex" } else { "claude" };
+        let agent = memcore_core::sessions::split_agent(id).0.unwrap_or("claude");
         let line = json!({"at": at, "late": late_ms, "session": format!("{agent}-{number}"), "event": word(&v["hook_event_name"]),
             "source": word(&v["source"]), "tool": word(&v["tool_name"]), "before": before, "after": after, "refused": refused});
         let written = std::fs::OpenOptions::new().create(true).append(true).open(&self.out)

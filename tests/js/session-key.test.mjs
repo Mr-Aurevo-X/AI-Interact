@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentColor, agentLabel, agentOf, rawId, sessionKey, shortSession, suffixes } from '../../ui/session-key.js';
+import { agentColor, agentLabel, agentOf, rawId, sessionKey, shortSession, suffixes, badgeColor, createAgentsSeen } from '../../ui/session-key.js';
 import { displayNames, paintAgent, withAgent } from '../../ui/faces/agent.js';
 import { createRecap, departed } from '../../ui/activity.js';
 import { badges, cardModel } from '../../ui/faces/control.js';
@@ -16,8 +16,8 @@ const C = 'codex:01a29d9f-7918-7bbb-8000-000000000002';
 const S = (id, o) => ({ id, folder: 'D:\\Code', name: 'Code', state: 'think', detail: '', subagents: 0, ...o });
 
 test('agent: read from the prefix only', () => {
-  assert.deepEqual([A, B, 'gemini:x', 'claude:x', '', null].map(agentOf), ['claude', 'codex', 'unknown', 'unknown', null, null]);
-  assert.deepEqual([A, B, 'gemini:x', ''].map(agentLabel), ['Claude', 'Codex', 'Unknown', '']);
+  assert.deepEqual([A, B, 'gemini:x', 'some-ai_2:x', 'claude:x', '', null].map(agentOf), ['claude', 'codex', 'gemini', 'some-ai_2', 'unknown', null, null]);
+  assert.deepEqual([A, B, 'gemini:x', 'some-ai_2:x', 'claude:x', ''].map(agentLabel), ['Claude', 'Codex', 'Gemini', 'Some-ai_2', 'Unknown', '']);
   assert.equal(rawId(B), '01a29d9f-03e8-7aaa-8000-000000000001');
   assert.equal(rawId(A), A);
 });
@@ -60,7 +60,32 @@ test('satellite color: the hue of the agent; none for an unknown one', () => {
   assert.match(agentColor(A), /^hsl\(19, /);
   assert.match(agentColor(B), /^hsl\(216, /);
   assert.equal(agentColor(B), agentColor(B));
-  assert.equal(agentColor('gemini:x'), null);
+  assert.equal(agentColor('claude:x'), null);
+});
+
+test('any other named AI: its own color, always the same, on the badge as on the satellite', () => {
+  assert.match(agentColor('gemini:x'), /^hsl\(\d+, /);
+  assert.equal(agentColor('gemini:x'), agentColor('gemini:x'));
+  assert.match(badgeColor('gemini'), /^hsl\(/);
+  assert.notEqual(badgeColor('gemini'), badgeColor('mistral'));
+  assert.deepEqual(['claude', 'codex', 'unknown', null].map(badgeColor), ['', '', '', '']);
+});
+
+test('connected AIs: latest first, 30 days, Claude while its hooks are there, kept over a restart', () => {
+  const mem = new Map(), storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
+  const DAY = 86_400_000, seen = createAgentsSeen(storage);
+  assert.deepEqual(seen.list(0), []);
+  assert.deepEqual(seen.list(0, true), ['claude']);
+  seen.note(B, 1 * DAY); seen.note('gemini:x', 20 * DAY); seen.note('claude:x', 20 * DAY); seen.note('', 20 * DAY);
+  assert.deepEqual(seen.list(21 * DAY, true), ['gemini', 'codex', 'claude']);
+  assert.deepEqual(createAgentsSeen(storage).list(40 * DAY), ['gemini']);
+  assert.ok(![...mem.values()].join().includes('01a29d9f'), 'no session id is kept');
+  for (const bad of ['{', 'null', '[]', '{"Bad name":1,"unknown":1,"codex":"x"}']) {
+    assert.deepEqual(createAgentsSeen({ getItem: () => bad, setItem() {} }).list(0), []);
+  }
+  const closed = createAgentsSeen({ getItem() { throw new Error('no'); }, setItem() { throw new Error('no'); } });
+  closed.note(A, 5);
+  assert.deepEqual(closed.list(5), ['claude']);
 });
 
 test('recap: sessions with the same start keep their own counts', () => {

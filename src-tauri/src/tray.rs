@@ -5,7 +5,7 @@
 use crate::cli::Launch;
 use crate::commands::{update_settings, Bounds};
 use crate::live::{log, Live};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,7 +51,66 @@ impl Mode {
     }
 }
 
+/// Texts of the tray menu: English here, then sent by the full window in its own language (`ui://tray-labels`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayLabels {
+    show: String,
+    compact: String,
+    full: String,
+    to_faces: String,
+    to_brain: String,
+    browser: String,
+    click_through: String,
+    hooks: String,
+    autostart: String,
+    quit: String,
+    tip: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        TrayLabels {
+            show: "Show / Hide".into(),
+            compact: "Compact mode".into(),
+            full: "Full mode".into(),
+            to_faces: "Corner: Brain \u{2192} Faces".into(),
+            to_brain: "Corner: Faces \u{2192} Brain".into(),
+            browser: "Open in browser".into(),
+            click_through: "Click-through".into(),
+            hooks: "Install / Repair / Remove hooks…".into(),
+            autostart: "Launch at startup".into(),
+            quit: "Quit".into(),
+            tip: "AI-Interact — click: show (also makes the compact window clickable)".into(),
+        }
+    }
+}
+
+impl TrayLabels {
+    /// `None` unless every text is there, not empty and of a menu's length.
+    fn parse(json: &str) -> Option<TrayLabels> {
+        let l: TrayLabels = serde_json::from_str(json).ok()?;
+        let all = [&l.show, &l.compact, &l.full, &l.to_faces, &l.to_brain, &l.browser, &l.click_through, &l.hooks, &l.autostart, &l.quit, &l.tip];
+        all.iter().all(|s| !s.trim().is_empty() && s.chars().count() <= 120).then_some(l)
+    }
+    /// The item that switches between the two windows.
+    fn mode(&self, current: Mode) -> &str {
+        match current {
+            Mode::Full => &self.compact,
+            Mode::Compact => &self.full,
+        }
+    }
+    /// The item that switches the corner window, for the current corner mode.
+    fn corner(&self, mode: &str) -> &str {
+        if mode == "brain" { &self.to_faces } else { &self.to_brain }
+    }
+}
+
 struct TrayItems {
+    show: MenuItem<tauri::Wry>,
+    browser: MenuItem<tauri::Wry>,
+    hooks: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
     mode: MenuItem<tauri::Wry>,
     corner_mode: MenuItem<tauri::Wry>,
     click_through: CheckMenuItem<tauri::Wry>,
@@ -62,6 +121,7 @@ struct TrayItems {
 pub struct Ui {
     mode: Mutex<Mode>,
     items: Mutex<Option<TrayItems>>,
+    labels: Mutex<TrayLabels>,
     bounds_tx: Mutex<Sender<Bounds>>,
 }
 
@@ -194,15 +254,31 @@ pub fn show_mode(app: &AppHandle, mode: Mode) {
     emit_visibility(app, mode.other().label(), false);
     *ui(app).mode.lock().unwrap_or_else(|p| p.into_inner()) = mode;
     if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        let _ = items.mode.set_text(mode_item_text(mode));
+        let _ = items.mode.set_text(labels(app).mode(mode));
     }
 }
 
-fn mode_item_text(current: Mode) -> &'static str {
-    match current {
-        Mode::Full => "Compact mode",
-        Mode::Compact => "Full mode",
+fn labels(app: &AppHandle) -> TrayLabels {
+    ui(app).labels.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// The full window sent the menu texts in its language.
+fn set_labels(app: &AppHandle, l: TrayLabels) {
+    let corner = live(app).lock().settings.corner_mode.clone();
+    if let Some(i) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        let _ = i.show.set_text(&l.show);
+        let _ = i.mode.set_text(l.mode(current_mode(app)));
+        let _ = i.corner_mode.set_text(l.corner(&corner));
+        let _ = i.browser.set_text(&l.browser);
+        let _ = i.click_through.set_text(&l.click_through);
+        let _ = i.hooks.set_text(&l.hooks);
+        let _ = i.autostart.set_text(&l.autostart);
+        let _ = i.quit.set_text(&l.quit);
     }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(&l.tip));
+    }
+    *ui(app).labels.lock().unwrap_or_else(|p| p.into_inner()) = l;
 }
 
 /// The other corner window mode: `faces` and `brain` swap, anything else becomes `faces`.
@@ -214,18 +290,9 @@ pub fn other_corner_mode(mode: &str) -> &'static str {
     }
 }
 
-/// Text of the tray item that switches the corner window, for the current corner mode.
-fn corner_mode_item_text(mode: &str) -> &'static str {
-    if mode == "brain" {
-        "Corner: Brain \u{2192} Faces"
-    } else {
-        "Corner: Faces \u{2192} Brain"
-    }
-}
-
 fn set_corner_item_text(app: &AppHandle, mode: &str) {
     if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        let _ = items.corner_mode.set_text(corner_mode_item_text(mode));
+        let _ = items.corner_mode.set_text(labels(app).corner(mode));
     }
 }
 
@@ -429,20 +496,24 @@ fn register_shortcut(app: &AppHandle, shortcut: &str) -> bool {
     }
 }
 
+/// The only tray icon of the app; desktop notifications are shown through it (src/notif.rs).
+pub const TRAY_ID: &str = "ai-interact";
+
 fn build_tray(app: &AppHandle, click_through: bool, autostart: bool, corner_mode: &str) -> tauri::Result<TrayItems> {
-    let show = MenuItem::with_id(app, "show", "Show / Hide", true, None::<&str>)?;
-    let mode = MenuItem::with_id(app, "mode", mode_item_text(current_mode(app)), true, None::<&str>)?;
-    let corner = MenuItem::with_id(app, "corner_mode", corner_mode_item_text(corner_mode), true, None::<&str>)?;
-    let click = CheckMenuItem::with_id(app, "click_through", "Click-through", true, click_through, None::<&str>)?;
-    let browser = MenuItem::with_id(app, "browser", "Open in browser", true, None::<&str>)?;
-    let hooks = MenuItem::with_id(app, "hooks", "Install / Repair / Remove hooks…", true, None::<&str>)?;
-    let auto = CheckMenuItem::with_id(app, "autostart", "Launch at startup", true, autostart, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let l = TrayLabels::default();
+    let show = MenuItem::with_id(app, "show", &l.show, true, None::<&str>)?;
+    let mode = MenuItem::with_id(app, "mode", l.mode(current_mode(app)), true, None::<&str>)?;
+    let corner = MenuItem::with_id(app, "corner_mode", l.corner(corner_mode), true, None::<&str>)?;
+    let click = CheckMenuItem::with_id(app, "click_through", &l.click_through, true, click_through, None::<&str>)?;
+    let browser = MenuItem::with_id(app, "browser", &l.browser, true, None::<&str>)?;
+    let hooks = MenuItem::with_id(app, "hooks", &l.hooks, true, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "autostart", &l.autostart, true, autostart, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", &l.quit, true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(app, &[&show, &mode, &corner, &browser, &sep()?, &click, &hooks, &auto, &sep()?, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id("ai-interact")
-        .tooltip("AI-Interact — click: show (also makes the compact window clickable)")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(&l.tip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -477,7 +548,7 @@ fn build_tray(app: &AppHandle, click_through: bool, autostart: bool, corner_mode
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
-    Ok(TrayItems { mode, corner_mode: corner, click_through: click, autostart: auto })
+    Ok(TrayItems { show, browser, hooks, quit, mode, corner_mode: corner, click_through: click, autostart: auto })
 }
 
 /// Called from `setup`: state, tray, shortcut, launch at startup, initial window (none in browser mode).
@@ -486,6 +557,7 @@ pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
     app.manage(Ui {
         mode: Mutex::new(Mode::Full),
         items: Mutex::new(None),
+        labels: Mutex::new(TrayLabels::default()),
         bounds_tx: Mutex::new(start_bounds_saver(live.clone())),
     });
 
@@ -532,6 +604,13 @@ pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
             if let Some(mode) = v.get("cornerMode").and_then(|m| m.as_str()) {
                 set_corner_item_text(&handle, mode);
             }
+        }
+    });
+
+    let handle = app.clone();
+    app.listen("ui://tray-labels", move |event| {
+        if let Some(l) = TrayLabels::parse(event.payload()) {
+            set_labels(&handle, l);
         }
     });
 
@@ -631,8 +710,16 @@ mod tests {
     }
 
     #[test]
-    fn corner_item_text_follows_the_mode() {
-        assert_eq!(corner_mode_item_text("faces"), "Corner: Faces \u{2192} Brain");
-        assert_eq!(corner_mode_item_text("brain"), "Corner: Brain \u{2192} Faces");
+    fn tray_texts_follow_the_mode_and_the_language_sent() {
+        let l = TrayLabels::default();
+        assert_eq!((l.mode(Mode::Full), l.mode(Mode::Compact)), ("Compact mode", "Full mode"));
+        assert_eq!(l.corner("faces"), "Corner: Faces \u{2192} Brain");
+        assert_eq!(l.corner("brain"), "Corner: Brain \u{2192} Faces");
+        let sent = |quit: &str| serde_json::json!({"show": "a", "compact": "b", "full": "c", "toFaces": "d", "toBrain": "e", "browser": "f",
+            "clickThrough": "g", "hooks": "h", "autostart": "i", "quit": quit, "tip": "k"}).to_string();
+        assert_eq!(TrayLabels::parse(&sent("bye")).unwrap().quit, "bye");
+        assert_eq!(TrayLabels::parse(&sent(" ")), None);
+        assert_eq!(TrayLabels::parse(&sent(&"x".repeat(121))), None);
+        assert_eq!(TrayLabels::parse("{\"show\": \"only\"}"), None);
     }
 }

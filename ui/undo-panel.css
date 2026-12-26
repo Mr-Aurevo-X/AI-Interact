@@ -1,0 +1,24 @@
+/* "Undo what the AI did" page (undo-panel.js). */
+.mc-undo h2 { margin: .6rem 0 .2rem; font-size: .95rem; overflow-wrap: anywhere; }
+.mc-undo .mc-hint { margin: .2rem 0; font-size: .74rem; color: var(--muted); overflow-wrap: anywhere; }
+.mc-u-set { margin-bottom: .8rem; padding-bottom: .7rem; border-bottom: 1px solid var(--line); }
+.mc-u-on { display: flex; align-items: center; gap: .5rem; font-weight: 600; cursor: pointer; }
+.mc-u-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .4rem; }
+.mc-u-row h2 { margin: 0; }
+.mc-u-msg { position: sticky; top: 2.6rem; z-index: 1; background: var(--panel); margin: 0 0 .6rem; padding: .45rem .6rem; border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); border-radius: 8px; overflow-wrap: anywhere; }
+.mc-u-msg.is-bad { border-color: #ff5d5d; color: #ff9d9d; }
+.mc-u-msg.is-empty { padding: 0; border: 0; margin: 0; }
+.mc-u-note { margin: .4rem 0 .6rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 8px; font-size: .76rem; }
+.mc-u-list { display: grid; gap: .45rem; margin: .6rem 0 0; padding: 0; list-style: none; }
+.mc-u-session { display: grid; gap: .15rem; width: 100%; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, .03); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.mc-u-session:hover:not(:disabled) { background: rgba(255, 255, 255, .08); }
+.mc-u-file { --mark: var(--grey); padding: .5rem .65rem; border: 1px solid var(--line); border-left: 3px solid var(--mark); border-radius: 8px; background: rgba(255, 255, 255, .03); }
+.mc-u-file.is-changed, .mc-u-file.is-created, .mc-u-file.is-deleted { --mark: var(--cyan); }
+.mc-u-file.is-back { --mark: var(--green); }
+.mc-u-file.is-doubt { --mark: var(--orange); }
+.mc-u-file p { margin: .15rem 0; }
+.mc-u-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; overflow-wrap: anywhere; }
+.mc-u-name .mc-muted { font-size: .72rem; }
+.mc-u-file .mc-btn { margin-top: .35rem; }
+.mc-u-file .mc-u-warn { color: var(--orange); font-size: .76rem; }
+.mc-u-file .mc-u-error { color: #ff9d9d; font-size: .76rem; }

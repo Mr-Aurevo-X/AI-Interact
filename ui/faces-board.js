@@ -5,7 +5,12 @@
 import { mountFace, normFolder } from './faces/catalog.js';
 import { cornerModel } from './faces/corner.js';
 import { paintBadges } from './faces/card.js';
+import { detailText } from './faces/control.js';
+import { createT } from './i18n.js';
 import { paintAgent } from './faces/agent.js';
+import { paintVerdict } from './verdict.js';
+import { paintLoop } from './looping.js';
+import { paintDanger } from './danger.js';
 
 export const TILE = { w: 128, h: 150 };
 const GAP = 12;
@@ -79,8 +84,9 @@ export function createFacesBoard(box, api) {
   const tiles = new Map();      // session id -> { key (face), el, handle, name, detail }
   const overrides = {};         // session id -> fraction dropped in this window
   let drag = null;
+  const tr = api.t ?? createT('en');
   const arrange = node('button', 'mc-btn fb-arrange');
-  arrange.type = 'button'; arrange.textContent = 'Arrange'; arrange.title = 'Put every face back on the grid';
+  arrange.type = 'button';
   arrange.addEventListener('click', () => {
     for (const k of Object.keys(overrides)) delete overrides[k];
     api.clearTiles();
@@ -144,6 +150,7 @@ export function createFacesBoard(box, api) {
   }
 
   function render() {
+    arrange.textContent = tr('board.arrange'); arrange.title = tr('board.arrangeTitle');
     if (!visible || !settings) return;
     const sz = size();
     if (!sz.w || !sz.h) return;      // not laid out yet: the ResizeObserver calls back
@@ -162,9 +169,13 @@ export function createFacesBoard(box, api) {
         box.insertBefore(t.el, arrange);
       }
       t.el.classList.toggle('is-urgent', e.urgent);
-      paintBadges(t.el, badges?.get(e.id));
+      paintBadges(t.el, badges?.get(e.id), api.t);
+      paintVerdict(t.el, e, api.t);
+      paintLoop(t.el, e, api.t);
+      paintDanger(t.el, e, api.t);
       t.name.textContent = e.name; t.name.title = e.name;
-      t.detail.textContent = e.detail; t.detail.title = e.detail;
+      const detail = detailText(e.detail, api.t);
+      t.detail.textContent = detail; t.detail.title = detail;
       t.handle.set(e.state, e.subagents);
       if (drag?.id !== e.id) { t.el.style.left = e.x + 'px'; t.el.style.top = e.y + 'px'; }
     }

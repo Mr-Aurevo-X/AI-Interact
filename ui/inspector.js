@@ -1,8 +1,10 @@
 // Memory inspector: usage history, problems per memory, CLAUDE.md coherence and recall summaries.
 // Pure helpers first (tested), then small DOM builders. All dynamic text goes through textContent.
 import { reasonOf } from './health-panel.js';
+import { createT } from './i18n.js';
 import { shortSession } from './session-key.js';
 
+const EN = createT('en');
 const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
 const baseName = (p) => String(p ?? '').split(/[\\/]/).pop();
 
@@ -20,6 +22,13 @@ export function problemsFor(health, id) {
   if (!health || !id) return [];
   const n = norm(id);
   return health.items.filter((it) => active(health, it) && (norm(it.id) === n || (it.other && norm(it.other) === n)));
+}
+
+/** Memories the health check pairs with this one (possible duplicates or contradictions), without itself. */
+export function twinsOf(health, id) {
+  const n = norm(id);
+  const all = problemsFor(health, id).filter((it) => it.other && (it.kind === 'duplicate' || it.kind === 'contradiction'));
+  return [...new Set(all.flatMap((it) => [it.id, it.other]).filter((p) => norm(p) !== n))];
 }
 
 /** Map normalized id -> overview tint level (worst wins) for every unhealthy memory. */
@@ -40,32 +49,28 @@ export function markMap(health) {
   return out;
 }
 
-export function timeAgo(ts, now) {
-  if (ts == null) return 'never';
+export function timeAgo(ts, now, t = EN) {
+  if (ts == null) return t('ago.never');
   const s = Math.max(0, Math.round((now - ts) / 1000));
-  if (s < 60) return 'just now';
+  if (s < 60) return t('ago.now');
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
+  if (m < 60) return t('ago.min', { x: m });
   const h = Math.round(m / 60);
-  if (h < 48) return `${h} h ago`;
-  return `${Math.round(h / 24)} days ago`;
+  return h < 48 ? t('ago.hours', { x: h }) : t('ago.days', { x: Math.round(h / 24) });
 }
 
 /** Text lines of a usage history: summary, one per session, then the latest events. */
-export function historyLines(h, now) {
-  if (!h || (!h.entries.length && h.lastUsedMs == null)) {
-    return { summary: 'No recorded use yet.', sessions: [], entries: [] };
-  }
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+export function historyLines(h, now, t = EN) {
+  if (!h || (!h.entries.length && h.lastUsedMs == null)) return { summary: t('hist.none'), sessions: [], entries: [] };
   return {
-    summary: `Last used ${timeAgo(h.lastUsedMs, now)}.`,
+    summary: t('hist.last', { x: timeAgo(h.lastUsedMs, now, t) }),
     sessions: h.sessions.map((s) => ({
       session: shortSession(s.session),
-      text: `${plural(s.reads, 'read')}, ${plural(s.writes, 'write')} · ${timeAgo(s.lastMs, now)}`,
+      text: `${t('hist.reads', { n: s.reads })}, ${t('hist.writes', { n: s.writes })} · ${timeAgo(s.lastMs, now, t)}`,
     })),
     entries: h.entries.map((e) => ({
       kind: e.kind,
-      text: `${e.kind === 'read' ? 'Read' : 'Wrote'} · ${e.session ? shortSession(e.session) : 'unknown session'} · ${timeAgo(e.tsMs, now)}`,
+      text: `${t(e.kind === 'read' ? 'hist.read' : 'hist.wrote')} · ${e.session ? shortSession(e.session) : t('hist.unknown')} · ${timeAgo(e.tsMs, now, t)}`,
     })),
   };
 }
@@ -77,7 +82,7 @@ export function recallSummary(r) {
   return { memories, rules, files: [...new Set(rules.map((x) => x.path))], empty: !memories.length && !rules.length };
 }
 
-export const ruleIssueTitle = (i) => (i.kind === 'contradiction' ? 'Possible contradiction' : 'Duplicated rule');
+export const ruleIssueTitle = (i, t = EN) => t(i.kind === 'contradiction' ? 'rules.contradiction' : 'rules.duplicate');
 
 // ------------------------------------------------------------------ DOM
 
@@ -89,8 +94,8 @@ function el(tag, cls, text) {
 }
 
 /** "Usage history" card section body. */
-export function historyBody(h, now) {
-  const v = historyLines(h, now);
+export function historyBody(h, now, t = EN) {
+  const v = historyLines(h, now, t);
   const box = el('div', 'mc-hist');
   box.append(el('p', 'mc-muted', v.summary));
   if (v.sessions.length) {
@@ -104,7 +109,7 @@ export function historyBody(h, now) {
   }
   if (v.entries.length) {
     const d = el('details', 'mc-hist-more');
-    d.append(el('summary', null, `Latest events (${v.entries.length})`));
+    d.append(el('summary', null, t('hist.latest', { x: v.entries.length })));
     const ul = el('ul', 'mc-hist-list');
     for (const e of v.entries) ul.append(el('li', `is-${e.kind}`, e.text));
     d.append(ul);
@@ -114,12 +119,12 @@ export function historyBody(h, now) {
 }
 
 /** "Problems" card section body; null when the memory is healthy. */
-export function problemsBody(items, nameOf, onOpen) {
-  if (!items.length) return el('p', 'mc-muted', 'No problem found.');
+export function problemsBody(items, nameOf, onOpen, t = EN) {
+  if (!items.length) return el('p', 'mc-muted', t('prob.none'));
   const ul = el('ul', 'mc-hist-list mc-problems');
   for (const it of items) {
     const li = el('li', `is-${it.kind}`);
-    li.append(el('span', null, reasonOf(it)));
+    li.append(el('span', null, reasonOf(it, t)));
     if (it.other) {
       const b = el('button', 'mc-h-name', nameOf(it.other) || baseName(it.other));
       b.type = 'button';
@@ -132,10 +137,12 @@ export function problemsBody(items, nameOf, onOpen) {
 }
 
 /**
- * CLAUDE.md coherence block (Health pane). deps: { openFile(path), toast(text, isError) }.
- * update(dto) takes the claude_md_check answer; null shows "Analyzing…".
+ * CLAUDE.md coherence block (Health pane). deps: { openFile(path), t }.
+ * update(dto) takes the claude_md_check answer; null shows that it is reading; refresh() redraws in the current language.
  */
 export function createRulesPanel(root, deps) {
+  const t = (k, v) => deps.t(k, v);
+  let last = null;
   const side = (r) => {
     const row = el('div', 'mc-rule-side');
     const b = el('button', 'mc-h-name', `${baseName(r.path)}:${r.line}`);
@@ -146,22 +153,21 @@ export function createRulesPanel(root, deps) {
     return row;
   };
   function render(dto) {
-    if (!dto) { root.replaceChildren(el('p', 'mc-empty', 'Reading CLAUDE.md files…')); return; }
-    const head = el('h3', 'mc-rules-head', `CLAUDE.md rules (${dto.files.length} file${dto.files.length === 1 ? '' : 's'})`);
+    last = dto;
+    if (!dto) { root.replaceChildren(el('p', 'mc-empty', t('rules.loading'))); return; }
+    const head = el('h3', 'mc-rules-head', t('rules.head', { n: dto.files.length }));
     if (!dto.issues.length) {
-      root.replaceChildren(head, el('p', 'mc-muted mc-h-note', dto.files.length > 1
-        ? 'No duplicated or contradicting rule between your CLAUDE.md files.'
-        : 'Nothing to compare yet: fewer than two CLAUDE.md files known.'));
+      root.replaceChildren(head, el('p', 'mc-muted mc-h-note', t(dto.files.length > 1 ? 'rules.ok' : 'rules.few')));
       return;
     }
     const ul = el('ul', 'mc-h-list');
     for (const i of dto.issues) {
       const li = el('li', `mc-h-row is-${i.kind}`);
-      li.append(el('p', 'mc-h-reason', ruleIssueTitle(i)), side(i.a), side(i.b));
+      li.append(el('p', 'mc-h-reason', ruleIssueTitle(i, t)), side(i.a), side(i.b));
       ul.append(li);
     }
     root.replaceChildren(head, ul);
   }
   render(null);
-  return { update: render };
+  return { update: render, refresh: () => render(last) };
 }

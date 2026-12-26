@@ -1,3 +1,4 @@
+use memcore_core::clash::CLASH_WINDOW_MS;
 use memcore_core::faces::*;
 use serde_json::{json, Value};
 
@@ -78,7 +79,7 @@ fn each_hook_maps_to_its_state() {
         (ev("SessionStart", "s"), FaceState::Idle, ""),
         (ev("UserPromptSubmit", "s"), FaceState::Think, ""),
         (tool("PreToolUse", "s", "AskUserQuestion", None), FaceState::Wait, "Question for you"),
-        (tool("PreToolUse", "s", "ExitPlanMode", None), FaceState::Wait, "Question for you"),
+        (tool("PreToolUse", "s", "ExitPlanMode", None), FaceState::Wait, "Plan to approve"),
         (tool("PreToolUse", "s", "Read", Some("D:\\a\\b\\main.rs")), FaceState::Read, "main.rs"),
         (tool("PreToolUse", "s", "Grep", None), FaceState::Read, "Grep"),
         (tool("PreToolUse", "s", "Edit", Some("D:/a/b/lib.rs")), FaceState::Write, "lib.rs"),
@@ -87,6 +88,13 @@ fn each_hook_maps_to_its_state() {
         (tool("PreToolUse", "s", "mcp__srv__do_thing", None), FaceState::Think, "do_thing"),
         (tool("PostToolUseFailure", "s", "Bash", None), FaceState::Error, "Failed: Bash"),
         (ev("PermissionRequest", "s"), FaceState::Wait, "Permission requested"),
+        (tool("PermissionRequest", "s", "Bash", None), FaceState::Wait, "Wants to run a command"),
+        (tool("PermissionRequest", "s", "Edit", Some("D:/a/b/lib.rs")), FaceState::Wait, "Wants to edit lib.rs"),
+        (tool("PermissionRequest", "s", "apply_patch", None), FaceState::Wait, "Wants to edit a file"),
+        (tool("PermissionRequest", "s", "Read", Some("D:\\a\\main.rs")), FaceState::Wait, "Wants to read main.rs"),
+        (tool("PermissionRequest", "s", "mcp__srv__do_thing", None), FaceState::Wait, "Wants to use do_thing"),
+        (tool("PermissionRequest", "s", "AskUserQuestion", None), FaceState::Wait, "Question for you"),
+        (tool("PermissionRequest", "s", "ExitPlanMode", None), FaceState::Wait, "Plan to approve"),
         (notif, FaceState::Wait, "Waiting for you"),
         (ev("Stop", "s"), FaceState::Done, ""),
         (ev("StopFailure", "s"), FaceState::Error, "API error"),
@@ -104,6 +112,17 @@ fn each_hook_maps_to_its_state() {
     let s = one(&f, 2000);
     assert_eq!(s.state, FaceState::Think);
     assert_eq!(s.last_ms, 2000);
+}
+
+#[test]
+fn a_notification_keeps_the_reason_given_by_the_request() {
+    let mut f = Faces::default();
+    f.on_hook(&tool("PermissionRequest", "s", "Bash", None), 1000);
+    let mut notif = ev("Notification", "s");
+    notif["notification_type"] = json!("permission_prompt");
+    f.on_hook(&notif, 7000);
+    let s = one(&f, 7000);
+    assert_eq!((s.state, s.detail.as_str(), s.since_ms, s.last_ms), (FaceState::Wait, "Wants to run a command", 1000, 7000));
 }
 
 #[test]
@@ -493,4 +512,81 @@ fn error_falls_back_after_3_min() {
     assert_eq!(one(&f, STALE_ACTIVE_MS - 1).state, FaceState::Error);
     assert!(f.tick(STALE_ACTIVE_MS));
     assert_eq!(one(&f, STALE_ACTIVE_MS).state, FaceState::Idle);
+}
+
+/// An edit that went through, as the relay sends it.
+fn edit(f: &mut Faces, sid: &str, file: &str, at: i64) -> bool {
+    f.on_hook(&tool("PostToolUse", sid, "Edit", Some(file)), at)
+}
+fn shared(f: &Faces, now: i64, sid: &str) -> Vec<(String, Vec<String>)> {
+    let all = f.snapshot(now);
+    all.into_iter().find(|s| s.id == sid).map(|s| s.clashes.into_iter().map(|c| (c.file, c.with)).collect()).unwrap_or_default()
+}
+
+#[test]
+fn two_sessions_editing_one_file_are_both_told() {
+    let mut f = Faces::default();
+    edit(&mut f, "a", "D:\\Code\\X\\src\\Main.rs", 0);
+    assert!(shared(&f, 0, "a").is_empty(), "alone on the file");
+    // Another spelling of the same path: slashes, case, relative to the folder.
+    assert!(edit(&mut f, "b", "src/../src/main.rs", 1000));
+    assert_eq!(shared(&f, 1000, "a"), [("Main.rs".to_string(), vec!["b".to_string()])]);
+    assert_eq!(shared(&f, 1000, "b"), [("Main.rs".to_string(), vec!["a".to_string()])]);
+    let v = serde_json::to_value(f.snapshot(1000)).unwrap().to_string();
+    assert!(!v.contains("src"), "the path stays inside: {v}");
+}
+
+#[test]
+fn no_clash_without_two_real_edits_of_the_same_file() {
+    let mut f = Faces::default();
+    edit(&mut f, "a", "D:\\Code\\X\\main.rs", 0);
+    edit(&mut f, "a", "D:\\Code\\X\\main.rs", 10);
+    edit(&mut f, "b", "D:\\Code\\X-copy\\main.rs", 20); // same name, another copy of the project
+    f.on_hook(&tool("PostToolUse", "c", "Read", Some("D:\\Code\\X\\main.rs")), 30);
+    f.on_hook(&tool("PreToolUse", "c", "Edit", Some("D:\\Code\\X\\main.rs")), 40); // asked, not done
+    f.on_hook(&tool("PostToolUseFailure", "c", "Edit", Some("D:\\Code\\X\\main.rs")), 50);
+    f.on_hook(&tool("PostToolUse", "c", "apply_patch", None), 60);
+    assert!(f.snapshot(60).iter().all(|s| s.clashes.is_empty()));
+}
+
+#[test]
+fn a_clash_ends_with_time_or_with_the_session() {
+    let mut f = Faces::default();
+    edit(&mut f, "a", "D:\\x.rs", 0);
+    edit(&mut f, "b", "D:\\x.rs", 1000);
+    edit(&mut f, "b", "D:\\y.rs", 2000);
+    f.tick(CLASH_WINDOW_MS - 1);
+    assert_eq!(shared(&f, CLASH_WINDOW_MS - 1, "b").len(), 1);
+    assert!(f.tick(CLASH_WINDOW_MS), "the end is announced");
+    assert!(shared(&f, CLASH_WINDOW_MS, "b").is_empty());
+
+    let mut f = Faces::default();
+    edit(&mut f, "a", "D:\\x.rs", 0);
+    edit(&mut f, "b", "D:\\x.rs", 1000);
+    assert!(f.on_hook(&ev("SessionEnd", "a"), 2000));
+    assert!(shared(&f, 2000, "b").is_empty());
+}
+
+#[test]
+fn three_sessions_and_the_latest_file_first() {
+    let mut f = Faces::default();
+    for (at, sid) in ["a", "b", "c"].into_iter().enumerate() {
+        edit(&mut f, sid, "D:\\old.rs", at as i64);
+    }
+    edit(&mut f, "a", "D:\\new.rs", 10);
+    edit(&mut f, "b", "D:\\new.rs", 11);
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(shared(&f, 11, "a"), [("new.rs".to_string(), ids(&["b"])), ("old.rs".to_string(), ids(&["b", "c"]))]);
+    assert_eq!(shared(&f, 11, "c"), [("old.rs".to_string(), ids(&["a", "b"]))]);
+}
+
+#[test]
+fn a_risky_command_is_on_the_face_until_it_is_seen() {
+    let mut f = Faces::default();
+    let hook = |event: &str| serde_json::json!({"session_id": "s", "hook_event_name": event, "cwd": "D:/w", "tool_name": "Bash", "tool_use_id": "1",
+        "command": {"steps": [{"kind": "push", "outcome": "pending"}], "outcome": "pending"}});
+    f.on_hook(&hook("PreToolUse"), 1);
+    let upto = one(&f, 2).danger[0].upto;
+    assert!(f.see_danger("s", upto));
+    assert!(one(&f, 3).danger.is_empty() && !f.see_danger("s", upto));
 }

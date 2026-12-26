@@ -9,15 +9,14 @@
 //   ov.setTree(treeDto); ov.setSpine(graphDto); ov.codeActivity({ id, kind }); ov.memoryEvent(memEvent);
 //
 // Modules: brain-layout.js, spine-layout.js, hippo-layout.js (pure), brain.js (brain decor, orb), eyes.js, body.js.
-// Looks (opts.style, setStyle): 'neural' (brain.js, eyes.js, body.js: glowing fibers, the default) and 'circuit'
-// (circuit-brain.js, circuit-eyes.js, circuit-cosmos.js: a printed-circuit brain with an "AI" chip, the memories as
-// project constellations around it and the context ring below). The cosmos body replaces the spine: it supplies
-// optional hooks (projectRuns, projectNode, projectPath, focus, frame, sessionSeat, setStars, setContext...) that
-// this file calls only when present, so the Neural paths are unchanged.
-// 'helix' (helix-brain.js with no eyes, helix-body.js): a brain of neurons and a DNA helix below it, one gene per project,
-// one base pair per memory; it also uses beadsMove (the helix turns), memHit and workOn (pulse to the project worked on).
-// swarm: hives orbit the brain (beadsMove); memStart / workStart launch the particle streams, beamK thins the beams.
-// Same frugality contract as engine.js (15 fps idle, 60 when active, paused when hidden or setFps('paused')).
+// Looks (opts.style, setStyle): 'neural' (brain.js, eyes.js, body.js: glowing fibers, the default) and three physics
+// styles, 'strings' (strings-look.js), 'atom' (atom-look.js) and 'tokamak' (tokamak-look.js). These have no spine and no
+// eyes: physics-body.js puts the projects around the core and supplies optional hooks (projectRuns, projectNode,
+// projectPath, focus, frame, sessionSeat, setStars, setContext...); their core places the files of the code tree itself
+// (placeTree, nodeAt, paintTree). This file calls these hooks only when present, so the Neural paths are unchanged.
+// Same frugality contract as engine.js (pace.js: 15 fps idle, 60 when active, less with reduced effects; paused when hidden or setFps('paused')).
+import { createPace } from './pace.js';
+import { WORDS } from './label-words.js';
 import * as THREE from '../vendor/three/build/three.module.js';
 import { OrbitControls } from '../vendor/three/addons/controls/OrbitControls.js';
 import { EffectComposer } from '../vendor/three/addons/postprocessing/EffectComposer.js';
@@ -35,13 +34,12 @@ import { projectHierarchy, capProjects } from './tree-layout.js';
 import { createBrainDeco } from './brain.js';
 import { createEyes } from './eyes.js';
 import { createBody } from './body.js';
-import { createCircuitBrain } from './circuit-brain.js';
-import { createCircuitEyes } from './circuit-eyes.js';
-import { createCircuitCosmos } from './circuit-cosmos.js';
-import { createHelixBrain, createHelixEyes } from './helix-brain.js';
-import { createHelixBody } from './helix-body.js';
-import { createSwarmBrain, createSwarmEyes } from './swarm-brain.js';
-import { createSwarmBody } from './swarm-body.js';
+import { createNoEyes } from './physics-core.js';
+import { createStringsBrain, createStringsBody } from './strings-look.js';
+import { createAtomBrain, createAtomBody } from './atom-look.js';
+import { createTokamakBrain, createTokamakBody } from './tokamak-look.js';
+import { MAX_SEATS } from './physics-kit.js';
+import { roundHalos } from './depth-shade.js';
 import { createContextMeter } from './context-meter.js';
 import { routeMemoryPath, isIndexPath, normPath as norm, slugOfMemoryPath } from './overview-route.js';
 import { routeScanRoot, createScanTimeline, SCAN_TIMING } from './scan-fx.js';
@@ -59,7 +57,6 @@ const CAM_AZIMUTH = 0.95, CAM_ELEV = 0.1;      // initial 3/4 view: the hippocam
 const SCENE_TOP = 190, SCENE_HALF_W = 160, FIT = 1.1;   // the brain, in front of the target, looks taller than its top (133)
 const MEMORY_COLOR = '#ffd0b8';
 const IDLE_MS = 10000;
-const FPS_ACTIVE = 60, FPS_IDLE = 15;
 const EVENT_LABEL_MS = 4000;
 const MAX_FX = 64;
 const BEAD_PICK_PX = 7, PROJECT_PICK_PX = 10, TREE_PICK_PX = 8;
@@ -67,17 +64,19 @@ const FLY_S = 0.6;
 const OPTIC_GAP_MS = 400;                      // at most one optic nerve pulse every 400 ms
 const LOOKS = {
   neural: { brain: createBrainDeco, eyes: createEyes, body: createBody },
-  circuit: { brain: createCircuitBrain, eyes: createCircuitEyes, body: createCircuitCosmos },
-  helix: { brain: createHelixBrain, eyes: createHelixEyes, body: createHelixBody },
-  swarm: { brain: createSwarmBrain, eyes: createSwarmEyes, body: createSwarmBody },
+  strings: { brain: createStringsBrain, eyes: createNoEyes, body: createStringsBody, max: MAX_SEATS },
+  atom: { brain: createAtomBrain, eyes: createNoEyes, body: createAtomBody, max: MAX_SEATS },
+  tokamak: { brain: createTokamakBrain, eyes: createNoEyes, body: createTokamakBody, max: MAX_SEATS },
 };
+/** The styles these replaced: a saved choice keeps working. */
+const RENAMED = { circuit: 'strings', helix: 'atom', swarm: 'tokamak' };
 /** Known overview style ('neural' by default). */
-export const normStyle = (s) => (Object.hasOwn(LOOKS, s) ? s : 'neural');
+export const normStyle = (s) => (Object.hasOwn(LOOKS, s) ? s : Object.hasOwn(RENAMED, s) ? RENAMED[s] : 'neural');
 const CLAUDE_SAT_R = 36;            // orbit of the session satellites around the brain hub
 // tool scans (scan-fx.js): one radar per project scanned, in each look's idiom (uLook), one draw call for all
 const SCAN_MAX = 48;
-const SCAN_LOOK = { neural: 0, circuit: 1, helix: 2, swarm: 3 };
-const SCAN_COLOR = { neural: '#00e5ff', circuit: '#3dffb0', helix: '#a99bff', swarm: '#7fd8ff' };
+const SCAN_LOOK = { neural: 0, strings: 2, atom: 1, tokamak: 3 };
+const SCAN_COLOR = { neural: '#00e5ff', strings: '#a99bff', atom: '#7fd8ff', tokamak: '#ffb14a' };
 const SCAN_OK = '#39ff88', SCAN_WARN = '#ffb020';
 const SCAN_RING = 0.72;             // ring radius, as a share of the quad's half-size (room for the flash)
 
@@ -189,7 +188,8 @@ export function createOverview(canvas, opts = {}) {
   camera.position.set(Math.sin(CAM_AZIMUTH), CAM_ELEV, Math.cos(CAM_AZIMUTH)).multiplyScalar(900);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true; controls.dampingFactor = 0.06;
-  controls.autoRotate = true; controls.autoRotateSpeed = AUTO_ROTATE;
+  const pace = createPace(opts.reduced);
+  controls.autoRotate = !pace.reduced; controls.autoRotateSpeed = AUTO_ROTATE;
   controls.minDistance = 60; controls.maxDistance = 2200;
   controls.enablePan = !transparent; controls.zoomToCursor = !transparent;
   // compact view: fixed framing; dragging moves the window (compact.js), it must not rotate the body
@@ -205,6 +205,7 @@ export function createOverview(canvas, opts = {}) {
   // compact view: less halo (on the desktop, it veils the whole screen corner)
   const bloomBase = transparent ? BLOOM_STRENGTH * 0.5 : BLOOM_STRENGTH;
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), bloomBase, BLOOM_RADIUS, transparent ? 0.32 : BLOOM_THRESHOLD);
+  roundHalos(bloom);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const dither = new ShaderPass(DitherShader);
@@ -216,6 +217,11 @@ export function createOverview(canvas, opts = {}) {
   if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
   const labelsEl = document.createElement('div'); labelsEl.className = 'mc-labels';
   canvas.after(labelsEl);
+  // names of the projects and of their folders on the map: 'all', 'projects' or 'none' (engine.css hides them)
+  let names = 'all';
+  function setNames(v) { names = v || 'all'; labelsEl.dataset.names = names; }
+  setNames(opts.names);
+  let words = opts.words || WORDS;                    // words of the project labels, in the language of the page
   let W = 1, H = 1;
   function resize() {
     const w = Math.max(1, Math.round(canvas.clientWidth)), h = Math.max(1, Math.round(canvas.clientHeight));
@@ -240,13 +246,14 @@ export function createOverview(canvas, opts = {}) {
     const K = LOOKS[style];
     brain = K.brain(THREE, { glowMap: GLOW, withDust: !transparent, lite }); scene.add(brain.object3d);
     eyes = K.eyes(THREE, { hub: BRAIN_HUB, lite }); scene.add(eyes.object3d);
-    body = K.body(THREE, { pxRatio, glowMap: GLOW, lite, mascot: opts.mascot, camera, labelHost: labelsEl, viewport: () => ({ W, H }) }); scene.add(body.object3d);
+    body = K.body(THREE, { pxRatio, U: brain.uniforms, glowMap: GLOW, lite, mascot: opts.mascot, camera, labelHost: labelsEl, viewport: () => ({ W, H }), words: () => words }); scene.add(body.object3d);
     body.build(sk); body.setParts(sk);
     const hPx = H * renderer.getPixelRatio(); body.setViewport(hPx); brain.setViewport?.(hPx);
-    const square = style === 'circuit' ? 1 : 0;         // circuit: code nodes square pads; memories stars (beadShape 2)
-    beadMat.uniforms.uSquare.value = body.beadShape ?? square; nodeMat.uniforms.uSquare.value = square;
+    HUB.copy(V(brain.hub ?? BRAIN_HUB));
+    treePoints.visible = !brain.solid; treeLinks.visible = !brain.placeTree;
+    bloom.threshold = brain.bloom?.threshold ?? (transparent ? 0.32 : BLOOM_THRESHOLD); bloom.radius = brain.bloom?.radius ?? BLOOM_RADIUS;
     body.setContext?.(ctxState(), false);
-    const cap = brain.glowCap ?? null;                  // looks without it (Neural) render exactly as before
+    const cap = brain.glowCap ?? null;                  // looks without it render uncapped
     glowCap.enabled = !!cap; if (cap) { glowCap.uniforms.uCap.value = cap.cap ?? 1; glowCap.uniforms.uKnee.value = cap.knee ?? 0.7; }
   }
   // context window (context-meter.js): exact readings from `mem://context`, else the estimate; shown by the looks
@@ -322,7 +329,7 @@ export function createOverview(canvas, opts = {}) {
   function placeSatellites(t) {
     const h = HUB;
     for (const S of sats.values()) {
-      if (body.sessionSeat) {                       // cosmos: on its folder's constellation when known
+      if (body.sessionSeat) {                       // physics: on its folder's constellation when known
         const P = projIndex.get(sessProj.get(S.id) || '');
         if (body.sessionSeat(P ? P.run : null, S.id, t, S.sprite.position)) { S.dot.position.copy(S.sprite.position); continue; }
       }
@@ -341,13 +348,11 @@ export function createOverview(canvas, opts = {}) {
   const FLAG_C = new THREE.Color(1, 0.3, 0.25);
   const nodeMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uPx: { value: pxRatio }, uSquare: { value: 0 } },
+    uniforms: { uPx: { value: pxRatio } },
     vertexShader: `uniform float uPx; attribute vec3 aColor; attribute float aSize; varying vec3 vC;
       void main(){ vC=aColor; vec4 mv=modelViewMatrix*vec4(position,1.); gl_PointSize=aSize*uPx*(360./max(-mv.z,1e-3)); gl_Position=projectionMatrix*mv; }`,
-    // circuit: a square pad (small core and a thin frame) instead of a round glow
-    fragmentShader: `uniform float uSquare; varying vec3 vC; void main(){ vec2 q=abs(gl_PointCoord-.5)*2.; float m=max(q.x,q.y); float d=length(q); if(d>1. && uSquare<.5) discard;
+    fragmentShader: `varying vec3 vC; void main(){ float d=length(abs(gl_PointCoord-.5)*2.); if(d>1.) discard;
       float core=smoothstep(.45,.0,d); float halo=pow(1.-d,2.)*.55;
-      if(uSquare>.5){ if(m>.9) discard; core=step(m,.3)*.9+(smoothstep(.5,.58,m)-smoothstep(.7,.78,m))*.55; halo=pow(1.-m,3.)*.2; }
       gl_FragColor=vec4(vC*(core*1.6+halo), core+halo); }`,
   });
   const treePoints = new THREE.Points(new THREE.BufferGeometry(), nodeMat); treePoints.frustumCulled = false; scene.add(treePoints);
@@ -373,8 +378,13 @@ export function createOverview(canvas, opts = {}) {
   function layoutTree(animate) {
     for (const n of tree) n.parent = parentOf(n.id);
     const idx = new Map(tree.map((n, i) => [n, i]));
+    if (brain.placeTree) {                                  // the look places the files itself
+      const seats = brain.placeTree(tree.map((n) => ({ id: n.id, parent: n.parent ? idx.get(n.parent) : -1, isDir: n.isDir, depth: n.depth })));
+      tree.forEach((n, i) => { n.seat = seats[i]; n.cw = 1; brain.nodeAt(n, n.target); });
+    } else {
     const out = layoutBrainTree(tree.map((n) => ({ id: n.id, parent: n.parent ? idx.get(n.parent) : -1, isDir: n.isDir, depth: n.depth })));
     tree.forEach((n, i) => { n.target.set(out.pos[i].x, out.pos[i].y, out.pos[i].z); n.cw = out.cw[i]; });
+    }
     for (const n of [...tree].sort((a, b) => a.depth - b.depth)) {   // parents first: a new node starts from its parent
       if (!animate) { n.pos.copy(n.target); n.from.copy(n.target); n.fresh = false; continue; }
       if (n.fresh) { n.pos.copy(n.parent ? n.parent.pos : n.target); n.fresh = false; }
@@ -433,17 +443,18 @@ export function createOverview(canvas, opts = {}) {
       const n = tree[i];
       n.pulse = Math.max(0, n.pulse - dt * 0.7);
       if (n.heat > 0) { n.heat *= Math.exp(-dt / 3); if (n.heat < 0.05) n.heat = 0; }   // short tail: ~10 s, then no more rewriting
+      if (n.seat) brain.nodeAt?.(n, n.target);
       n.pos.lerpVectors(n.from, n.target, k);
       const heatN = 1 - Math.exp(-n.heat / 2.5);
       const L = n.isDir ? n.depth : n.depth - 1;
-      tmpC.copy(LAYER_C[Math.max(0, Math.min(L, LAYER_C.length - 1))]).multiplyScalar(n.isDir ? 0.9 : 0.55);
+      tmpC.copy(LAYER_C[Math.max(0, Math.min(L, LAYER_C.length - 1))]).multiplyScalar((n.isDir ? 0.9 : 0.55) * (brain.nodeRest ?? 1));
       if (heatN > 0) { tmpC.lerp(HOT, Math.min(1, heatN * 1.1)); tmpC.lerp(HOT2, Math.max(0, heatN - 0.6)); tmpC.multiplyScalar(1 + heatN * 0.5); }
       if (n.pulse > 0) tmpC.lerp(n.pulseColor, n.pulse).multiplyScalar(1 + n.pulse * 0.8);
       const flag = flagged.has(n.id);
       if (flag) tmpC.lerp(FLAG_C, 0.75).multiplyScalar(1.5);
       const grow = Math.min(1, (now - n.born) / 800);
       if (n.pulse > 0 || n.heat > 0 || grow < 1) busy = true;
-      const size = n.depth === 0 ? 0 : Math.max(2, 44 * Math.pow(0.5, n.depth - 1) * (n.isDir ? n.cw : 0.45)) * (1 + heatN * 0.45 + n.pulse * 0.8) * (flag ? 1.6 : 1);
+      const size = n.depth === 0 ? 0 : (brain.nodeSize?.(n) ?? Math.max(2, 44 * Math.pow(0.5, n.depth - 1) * (n.isDir ? n.cw : 0.45))) * (1 + (heatN * 0.45 + n.pulse * 0.8) * (brain.nodeHot ?? 1)) * (flag ? 1.6 : 1);
       tB.pos[i * 3] = n.pos.x; tB.pos[i * 3 + 1] = n.pos.y; tB.pos[i * 3 + 2] = n.pos.z;
       tB.col[i * 3] = tmpC.r; tB.col[i * 3 + 1] = tmpC.g; tB.col[i * 3 + 2] = tmpC.b;
       tB.size[i] = size * grow;
@@ -457,8 +468,10 @@ export function createOverview(canvas, opts = {}) {
         tL.col[o + 3] = tmpC.r * 0.35; tL.col[o + 4] = tmpC.g * 0.35; tL.col[o + 5] = tmpC.b * 0.35;
       } else tL.pos.fill(0, o, o + 6);
     }
-    tB.commit(tree.length); tL.commit(tree.length);
-    treeActive = busy;
+    brain.paintTree?.(tree, tB.col, flagged);
+    if (treePoints.visible) tB.commit(tree.length);
+    if (treeLinks.visible) tL.commit(tree.length);
+    treeActive = busy || !!brain.treeMoves;
   }
   function treeLabel(n) { return n.id === '' ? (treeRootLabel || 'racine') : n.id; }
 
@@ -481,14 +494,15 @@ export function createOverview(canvas, opts = {}) {
   /** Looks with a `workOn` hook: a pulse runs to the project the session works in (at most one per project every 0.6 s). */
   const lastWork = new Map();
   function workSignal(session, kind, col, project) {
-    if (!body.workOn) return;
+    if (!body.workOn) return null;
     // the project of the file (deepest project folder holding it), else the folder the session works in
-    const P = (project && projIndex.get(String(project).toLowerCase())) || projIndex.get(sessProj.get(sessionKey(session)) || ''); if (!P) return;
-    const now = performance.now(); if (now - (lastWork.get(P.slug) ?? -1e9) < 600) return;
+    const P = (project && projIndex.get(String(project).toLowerCase())) || projIndex.get(sessProj.get(sessionKey(session)) || ''); if (!P) return null;
+    const now = performance.now(); if (now - (lastWork.get(P.slug) ?? -1e9) < 600) return null;
     lastWork.set(P.slug, now);
     const pts = cordPath(P), travel = travelOf(pts);
-    body.workStart?.(P.run, kind, col, travel);              // swarm: a stream of particles flies to the hive
+    body.workStart?.(P.run, kind, col, travel);              // physics: a stream of particles flies to the hive
     beam(pts, col.clone().multiplyScalar(0.7), travel, [{ at: pts.length - 1, fn: (visual) => body.workOn?.(P.run, kind, col, visual) }], 0.22 * (body.beamK ?? 1));
+    return P;
   }
   /** Claude's activity on the code: the signal climbs the brainstem to the node, the eyes take on its color. */
   function codeActivity(ev = {}) {
@@ -496,23 +510,25 @@ export function createOverview(canvas, opts = {}) {
     const kind = CODE_COLORS[ev.kind] ? ev.kind : 'think';
     const col = CODE_C[kind];
     eyes.activity(col); kick(0.6);
-    brain.lobe?.(kind, col);                                // circuit: the traces of the matching lobe light up
+    brain.lobe?.(kind, col);                                // physics: the traces of the matching lobe light up
     contextNote(ctxMeter.add(sessionKey(ev.session), kind, performance.now()));
     const n = ev.id != null ? treeIndex.get(String(ev.id)) : null;
     if (n) { n.pulseColor.copy(col); n.heat = Math.min(2, n.heat + (kind === 'write' ? 1 : 0.5)); treeActive = true; }
     if (isPaused()) { if (n) n.pulse = 1; return !!n; }
     markActive();
     opticSignal(col);
-    workSignal(ev.session, kind, col, ev.project);
+    const worked = workSignal(ev.session, kind, col, ev.project);
+    brain.strike?.(kind, n?.seat ? (v) => v.copy(n.pos) : null, worked?.run ? (v) => projectPos(worked, v) : null);
     if (!n) return false;                                   // id missing: only the eyes and the hub's beat react
     showLabel('c:' + n.id, () => n.pos, n.id === '' ? treeLabel(n) : n.name, CODE_COLORS[kind], EVENT_LABEL_MS);
     const chain = [];
     for (let p = n; p && p.depth > 0; p = p.parent) chain.unshift(p);
     const ox = (Math.random() - 0.5) * 16, oz = (Math.random() - 0.5) * 14, S = V(STEM), ST = V(STEM_TOP);
-    const pts = [S.clone().add(tmpV.set(ox * 0.5, 0, oz * 0.5)), S.clone().lerp(ST, 0.5).add(tmpV.set(ox, 0, oz)), ST.clone().add(tmpV.set(ox * 0.8, 0, oz * 0.8)), HUB.clone()];
+    // the physics styles have no brainstem: the signal starts at the centre
+    const pts = brain.plainPath ? [HUB.clone()] : [S.clone().add(tmpV.set(ox * 0.5, 0, oz * 0.5)), S.clone().lerp(ST, 0.5).add(tmpV.set(ox, 0, oz)), ST.clone().add(tmpV.set(ox * 0.8, 0, oz * 0.8)), HUB.clone()];
     const off = pts.length;
     for (const c of chain) pts.push(c.target.clone());
-    const marks = [{ at: 3, fn: () => brain.flashHub(col, 0.35) }];
+    const marks = [{ at: off - 1, fn: () => brain.flashHub(col, 0.35) }];
     if (!chain.length) marks[0].fn = () => { brain.flashHub(col, 0.5); n.pulse = 1; treeActive = true; };
     chain.forEach((c, j) => marks.push({ at: off + j, fn: (visual) => {
       c.pulseColor.copy(col); treeActive = true;
@@ -529,13 +545,10 @@ export function createOverview(canvas, opts = {}) {
   let beadById = new Map(), beadByNorm = new Map(), indexByNorm = new Map();   // MEMORY.md -> project
   const slots = createSlotAllocator();
   let beadsDirty = true;
-  const beadMat = new THREE.ShaderMaterial({ uniforms: { uPx: { value: pxRatio }, uSquare: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  const beadMat = new THREE.ShaderMaterial({ uniforms: { uPx: { value: pxRatio } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `uniform float uPx; attribute vec3 aColor; attribute float aSize; varying vec3 vC; void main(){ vC=aColor; vec4 mv=modelViewMatrix*vec4(position,1.); gl_PointSize=aSize*uPx*(1100./max(-mv.z,1e-3)); gl_Position=projectionMatrix*mv; }`,
-    // circuit: a square LED (bright square core, thin frame, faint halo) instead of a round bead
-    // cosmos (uSquare 2): a star, small hot core, four thin diffraction spikes and a soft halo
-    fragmentShader: `uniform float uSquare; varying vec3 vC; void main(){ vec2 q=abs(gl_PointCoord-.5)*2.; float d=length(q); if(d>1.) discard;
-      float s=min(uSquare,1.); float m=max(q.x,q.y); float core=mix(smoothstep(.5,.0,d), step(m,.32)*.8, s); float halo=mix(pow(1.-d,2.)*.5, pow(1.-m,3.)*.15+(smoothstep(.5,.56,m)-smoothstep(.64,.7,m))*.5, s);
-      if(uSquare>1.5){ core=exp(-d*d*40.)*1.1+exp(-d*d*9.)*.25; halo=(exp(-q.x*26.)*exp(-q.y*3.2)+exp(-q.y*26.)*exp(-q.x*3.2))*.5*(1.-d)+pow(1.-d,3.)*.12; }
+    fragmentShader: `varying vec3 vC; void main(){ float d=length(abs(gl_PointCoord-.5)*2.); if(d>1.) discard;
+      float core=smoothstep(.5,.0,d), halo=pow(1.-d,2.)*.5;
       gl_FragColor=vec4(vC*(core*1.5+halo),core+halo); }` });
   const beadPoints = new THREE.Points(new THREE.BufferGeometry(), beadMat); beadPoints.frustumCulled = false; beadPoints.renderOrder = 3; scene.add(beadPoints);
   const bB = pointBuffers(beadPoints);
@@ -563,15 +576,20 @@ export function createOverview(canvas, opts = {}) {
     lit = ids && (ids.size ?? ids.length) ? new Set([...ids].map(norm)) : null;
     beadsDirty = true; requestRender();
   }
+  /** Anchor of a project in the looks without a spine: only its number counts. */
+  const freeAnchor = (i) => ({ kind: 'F', vert: { part: i, y: 0, r: 10, z: 0, sp: 10, body: { x: 0, y: 0, z: 0 } } });
+  let lastGraph = null;
   function setSpine(graph = {}) {
     if (destroyed) return false;
+    lastGraph = graph;
+    const most = LOOKS[style].max ?? MAX_PROJECTS;
     const list = Array.isArray(graph.projects) ? graph.projects : [];
     const pBySlug = new Map(list.map((p) => [String(p.slug), p]));
     let order = Array.isArray(graph.spine) && graph.spine.length ? graph.spine.map(String)
       : [...list].sort((a, b) => b.count - a.count || String(a.slug).localeCompare(String(b.slug))).map((p) => String(p.slug));
     order = [...new Set(order)];
-    if (order.length > MAX_PROJECTS) {                          // too many: the empty and least used ones go first
-      const keep = new Set(capProjects(order.map((slug) => pBySlug.get(slug) || { slug, count: 0 }), MAX_PROJECTS));
+    if (order.length > most) {                          // too many: the empty and least used ones go first
+      const keep = new Set(capProjects(order.map((slug) => pBySlug.get(slug) || { slug, count: 0 }), most));
       order = order.filter((slug) => keep.has(slug));
     }
     const H = projectHierarchy({ ...graph, projects: order.map((slug) => pBySlug.get(slug) || { slug, label: slug, count: 0 }) });
@@ -581,7 +599,7 @@ export function createOverview(canvas, opts = {}) {
     projects = order.map((slug, i) => {
       const P = oldP.get(slug.toLowerCase()) || { memFlash: 0, memColor: new THREE.Color(), hover: 0 };
       const p = pBySlug.get(slug);
-      Object.assign(P, { slug, label: String(p?.label ?? slug), index: i, anchor: projectAnchor(sk, i), memId: null, beads: [],
+      Object.assign(P, { slug, label: String(p?.label ?? slug), index: i, anchor: LOOKS[style].max ? freeAnchor(i) : projectAnchor(sk, i), memId: null, beads: [],
         tree: H.info.get(slug.toLowerCase()) || null, sessions: Number(p?.sessions) || 0, path: String(p?.path ?? ''), missing: !!p?.missing });
       return P;
     });
@@ -616,8 +634,8 @@ export function createOverview(canvas, opts = {}) {
     requestRender();
   }
   /**
-   * Runs (hippocampus runs in Neural, constellation seats in the cosmos), pick points, label anchors and bead
-   * positions of every project; then the cosmos draws its constellations (setStars).
+   * Runs (hippocampus runs in Neural, seats in the physics styles), pick points, label anchors and bead
+   * positions of every project; then the look draws them (setStars).
    */
   function layoutMemories() {
     const runs = body.projectRuns
@@ -644,7 +662,7 @@ export function createOverview(canvas, opts = {}) {
   }
   function updateBeads(dt, now) {
     let busy = false;
-    if (body.beadsMove) { for (const b of beads) placeBead(b); beadsDirty = true; }   // helix: the beads turn with it
+    if (body.beadsMove) { for (const b of beads) placeBead(b); beadsDirty = true; }   // physics: the beads turn with it
     for (const P of projects) if (P.memFlash > 0) { P.memFlash = Math.max(0, P.memFlash - dt * 1.2); busy = true; }
     for (const b of beads) if (b.flash > 0 || b.write > 0 || b.fading && b.fade > 0 || now - b.born < 1200) busy = true;
     if (!busy && !beadsDirty) return false;
@@ -682,7 +700,7 @@ export function createOverview(canvas, opts = {}) {
 
   /** Path of a pulse from the hub down the brainstem and the cord to the project's vertebra. */
   function cordPath(P) {
-    if (body.projectPath) return body.projectPath(P.run);   // cosmos: hub -> brain surface -> bus -> constellation core
+    if (body.projectPath) return body.projectPath(P.run);   // physics: hub -> brain surface -> bus -> constellation core
     const v = P.anchor.vert;
     const pts = [HUB.clone(), ...cordPoints(sk).filter((p) => p.y > v.y + 4).map(V)];
     pts.push(new THREE.Vector3(0, v.y, v.z));
@@ -708,18 +726,18 @@ export function createOverview(canvas, opts = {}) {
       b.flash = 1; b.flashColor.copy(col);
       if (kind === 'write') b.write = 1;
       if (kind === 'delete') { b.fading = true; if (!visual) b.fade = 0; }
-      body.memHit?.(P.run, b.slot, col);                       // helix: its base pair lights up
+      body.memHit?.(P.run, b.slot, col);                       // physics: its base pair lights up
       beadsDirty = true;
       if (visual) ripple(b.pos, col, kind === 'write' ? 14 : 10, 0.7);
     };
     if (isPaused()) { hit(false); flashVertebra(P, col, false); return; }
     markActive();
     showLabel('m:' + b.id, () => b.pos, b.name, cssFor(key), EVENT_LABEL_MS);
-    if (body.projectPath) {                                     // cosmos: a beam leaves the chip toward the star
+    if (body.projectPath) {                                     // physics: a beam leaves the chip toward the star
       const pts = body.projectPath(P.run), nodeAt = pts.length - 1;
       pts.push(b.pos.clone());
       const travel = travelOf(pts);
-      body.memStart?.(P.run, b.slot, col, kind, travel);       // swarm: a stream of particles flies to the queen mote
+      body.memStart?.(P.run, b.slot, col, kind, travel);       // physics: a stream of particles flies to the queen mote
       beam(pts, col, travel, [
         { at: 0, fn: (visual) => { brain.flashHub(col, 0.45); brain.mood?.(col); if (visual) ripple(HUB, col, 12, 0.5); } },
         { at: nodeAt, fn: (visual) => flashVertebra(P, col, visual) },
@@ -876,28 +894,26 @@ export function createOverview(canvas, opts = {}) {
       void main(){
         vec2 p=vUv/${SCAN_RING.toFixed(2)}; float r=length(p), a=atan(p.y,p.x);
         float sweep=vA.y, ang=vA.z, ring=vA.w, flash=vB.x, dot=vB.y;
-        bool circ=uLook>.5&&uLook<1.5;
-        float m=circ?max(abs(p.x),abs(p.y)):r;                       // circuit: the square outline of a board
-        float d=fract((ang-a)/TAU), tail=pow(1.-d,4.), arc=0.;      // d = 0 at the arc head, growing behind it
+                float d=fract((ang-a)/TAU), tail=pow(1.-d,4.), arc=0.;      // d = 0 at the arc head, growing behind it
         if(sweep>0.){
           if(uLook<.5){                                                 // neural: soft glowing arc, faint radar wedge
             arc=g(r-1.,.05)*(.22+tail*1.5)+pow(1.-d,9.)*smoothstep(1.,.15,r)*.25;
-          } else if(circ){                                              // circuit: stepped arc of pads on a crisp trace
-            float q=pow(1.-floor(d*24.)/24.,3.), pad=step(.42,fract(a/TAU*48.));
-            arc=(1.-smoothstep(.035,.06,abs(m-1.)))*(.2+q*1.6*pad)+(1.-smoothstep(.02,.07,abs(m-1.1)))*q*.5*step(.75,fract(a/TAU*12.));
-          } else if(uLook<2.5){                                         // helix: two twisted strands, two heads
+          } else if(uLook<1.5){                                         // atom: a thin orbit, three electrons and their trails
+            float q=0.; for(int i=0;i<3;i++) q=max(q,pow(1.-fract(d+float(i)/3.),7.));
+            arc=g(r-1.,.02)*(.22+q*1.1)+g(r-1.,.07)*pow(q,5.)*1.3;
+          } else if(uLook<2.5){                                         // strings: two twisted strands, two heads
             float tw=.07*sin(a*5.+ang*3.), t2=max(tail,pow(1.-fract(d+.5),4.));
             arc=(g(r-1.-tw,.03)+g(r-1.+tw,.03))*(.1+t2*1.1);
-          } else {                                                      // swarm: a ring of motes, the head swarms brighter
+          } else {                                                      // tokamak: a ring of plasma, brighter at its head
             float n=48., c=fract(a/TAU*n)-.5, rr=(r-1.)*n/TAU;
             arc=exp(-(c*c+rr*rr)*14.)*(.22+tail*2.6)+g(r-1.,.12)*tail*.18;
           }
           float er=.35+ring*.85;
-          arc+=g(m-er,.035)*(1.-ring)*.5;                              // faint expanding ring
+          arc+=g(r-er,.035)*(1.-ring)*.5;                              // faint expanding ring
         }
         vec3 col=uSweep*arc*sweep;
         float fr=.7+(1.-flash)*.55;
-        col+=mix(uOk,uWarn,vB.z)*(g(m-fr,.06)*flash+flash*flash*.3*smoothstep(1.1,0.,r))*1.4;
+        col+=mix(uOk,uWarn,vB.z)*(g(r-fr,.06)*flash+flash*flash*.3*smoothstep(1.1,0.,r))*1.4;
         vec2 dp=vB.w>.5?p:p-vec2(.8,.8); float dd=length(dp);         // aB.w = 1: a dot alone, at the quad's centre
         col+=uWarn*(smoothstep(.12,.08,dd)+exp(-dd*dd*70.)*.35)*dot*1.3;
         float al=clamp(max(col.r,max(col.g,col.b)),0.,1.); if(al<.003) discard;
@@ -998,11 +1014,15 @@ export function createOverview(canvas, opts = {}) {
       }
     }
     if (best || !withTree) return best;
-    bd = TREE_PICK_PX;
+    bd = TREE_PICK_PX; let near = Infinity;
     for (const n of tree) {
       if (n.depth === 0) continue;
       const s = screenOf(n.pos); if (!s) continue;
-      const d = Math.hypot(s[0] - mx, s[1] - my); if (d < bd) { bd = d; best = { type: 'tree', id: n.id }; }
+      const d = Math.hypot(s[0] - mx, s[1] - my);
+      if (brain.solid) {                                    // solid balls: the one in front, anywhere on its disc
+        const far = n.pos.distanceTo(camera.position), rad = brain.nodeR() * H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / far;
+        if (d < Math.max(rad, 3) && far < near) { near = far; best = { type: 'tree', id: n.id }; }
+      } else if (d < bd) { bd = d; best = { type: 'tree', id: n.id }; }
     }
     return best;
   }
@@ -1041,9 +1061,9 @@ export function createOverview(canvas, opts = {}) {
   /** Hover text of a project: name, memories (or sessions when it has none), whether its folder is gone from disk
    *  (kept for its memories), and the folder it sits in. */
   function projectHoverText(label, count, P) {
-    const what = count > 0 ? `${count} ${count === 1 ? 'memory' : 'memories'}` : `no memories · ${P.sessions} ${P.sessions === 1 ? 'session' : 'sessions'}`;
+    const what = count > 0 ? words.mems(count) : `${words.none} · ${words.sessions(P.sessions)}`;
     const where = P.tree?.chain?.length > 1 ? P.tree.chain.slice(0, -1).map((c) => c.label).join(' \u203a ') : '';
-    return `${label} · ${what}${P.missing ? ' · folder gone' : ''}${where ? ` · ${where}` : ''}`;
+    return `${label} · ${what}${P.missing ? ` · ${words.gone}` : ''}${where ? ` · ${where}` : ''}`;
   }
   function setHovered(it) {
     if ((it?.type ?? null) === (hovered?.type ?? null) && (it?.id ?? null) === (hovered?.id ?? null)) return;
@@ -1051,9 +1071,9 @@ export function createOverview(canvas, opts = {}) {
     hovered = it;
     canvas.style.cursor = it && it.type !== 'tree' ? 'pointer' : '';
     applyHover(it);
-    const info = (P) => body.projectInfo?.(P.run) ?? { label: P.label, count: P.count };   // cosmos: merged constellations
+    const info = (P) => body.projectInfo?.(P.run) ?? { label: P.label, count: P.count };   // physics: merged constellations
     if (it?.type === 'bead') { const b = beadById.get(it.id); if (b) showLabel('v:hover', () => b.pos, body.cosmos ? `${b.name} · ${info(b.P).label}` : b.name, cssFor(b.colorKey), Infinity, 'mc-hover'); }
-    else if (it?.type === 'vertebra' && !body.tags) { const P = projIndex.get(it.id.toLowerCase()); if (P) { const I = info(P); showLabel('v:hover', () => P.labelAt, projectHoverText(I.label, I.count, P), '', Infinity, 'mc-hover'); } }
+    else if (it?.type === 'vertebra' && (!body.tags || names === 'none')) { const P = projIndex.get(it.id.toLowerCase()); if (P) { const I = info(P); showLabel('v:hover', () => P.labelAt, projectHoverText(I.label, I.count, P), '', Infinity, 'mc-hover'); } }
     else if (it?.type === 'tree') { const n = treeIndex.get(it.id); if (n) showLabel('v:hover', () => n.pos, treeLabel(n), '', Infinity, 'mc-hover'); }
     requestRender();
   }
@@ -1065,21 +1085,28 @@ export function createOverview(canvas, opts = {}) {
   function onPick(cb) { if (typeof cb === 'function') pickers.add(cb); return () => pickers.delete(cb); }
   function onVertebra(cb) { if (typeof cb === 'function') vertebraCbs.add(cb); return () => vertebraCbs.delete(cb); }
 
-  // ===================================================================== style (Neural / Circuit), switched live
+  // ===================================================================== style, switched live
   /** Rebuilds the brain decor, eyes and body in the other look; tree, memories, camera and events are kept. */
   function setStyle(next) {
     const s = normStyle(next);
     if (destroyed || s === style) return false;
     for (const part of [brain, eyes, body]) { scene.remove(part.object3d); part.dispose(); }
+    const most = LOOKS[style].max;
     style = s;
     buildLook();
-    layoutMemories();
+    for (const n of tree) n.seat = null;
+    if (tree.length) layoutTree(true);                      // the code follows the volume of the look
+    if (lastGraph && most !== LOOKS[s].max) setSpine(lastGraph);   // more or fewer projects fit
+    else layoutMemories();
     scanLook();
     applyHover(hovered);
-    if (autoFrame) frameAll(false);
+    if (autoFrame) frameAll(false, true);
     beadsDirty = true; markActive(); requestRender();
     return true;
   }
+
+  /** Another language: the labels are written again. */
+  function setWords(w) { if (destroyed) return; words = w || WORDS; layoutMemories(); beadsDirty = true; requestRender(); }
 
   // ===================================================================== framing
   let flight = null;
@@ -1091,15 +1118,17 @@ export function createOverview(canvas, opts = {}) {
     return Math.max(halfH / tanH, halfW / (tanH * camera.aspect)) * margin;
   }
   /** Current view direction (keeps the azimuth chosen by the user). */
-  const homeDir = () => new THREE.Vector3(Math.sin(CAM_AZIMUTH), CAM_ELEV, Math.cos(CAM_AZIMUTH)).normalize();
+  const homeDir = () => new THREE.Vector3(Math.sin(CAM_AZIMUTH), body.frame?.().elev ?? CAM_ELEV, Math.cos(CAM_AZIMUTH)).normalize();
   const viewDir = () => { const d = camera.position.clone().sub(controls.target); return d.lengthSq() < 1 ? homeDir() : d.normalize(); };
   /** The whole silhouette: from the top of the brain to the bottom of the spine. */
   /** `home`: also returns to the initial angle (Recenter button), otherwise keeps the current view angle. */
   function frameAll(animate, home = false) {
     if (destroyed) return;
     let c, dist;
-    const F = body.frame?.();                     // cosmos: the brain, its constellations and the context ring
-    if (F) { c = V(F.c); dist = Math.min(controls.maxDistance, fitDistance(F.halfH, F.halfW, FIT)); } else {
+    const F = body.frame?.();                     // physics: the brain, its constellations and the context ring
+    if (F) { c = V(F.c);
+      // F.near: how far the look's tallest part comes toward the camera, where perspective enlarges it
+      dist = Math.min(controls.maxDistance, Math.max(fitDistance(F.halfH, F.halfW, FIT), fitDistance(F.halfH, 0, 1) + (F.near ?? 0))); } else {
       const bottom = sk.bottom; c = new THREE.Vector3(0, (SCENE_TOP + bottom) / 2, -25);
       // the tail and its filaments (~170 units along the tail direction) must stay inside the orbit's half-width
       const T = tailEnd(sk), reach = Math.abs(T.p.z + T.dir.z * 170 - c.z) + 20;
@@ -1128,7 +1157,7 @@ export function createOverview(canvas, opts = {}) {
     return new Promise((resolve) => {
       const P = destroyed || transparent ? null : projIndex.get(String(slug ?? '').toLowerCase());
       if (!P) { resolve(false); return; }
-      const v = P.anchor.vert, Fo = body.focus?.(P.run);     // cosmos: seen from outside, the brain behind it
+      const v = P.anchor.vert, Fo = body.focus?.(P.run);     // physics: seen from outside, the brain behind it
       const c = Fo ? V(Fo.c) : new THREE.Vector3(0, v.y, v.z + v.r * 0.4);
       const dist = Math.min(controls.maxDistance, Math.max(controls.minDistance, Fo ? fitDistance(Fo.halfH, Fo.halfW, 1.1) : fitDistance(v.sp * 3 + 20, v.r * 2.6 + 50, 1.1)));
       autoFrame = false; controls.autoRotate = false; lastInteract = performance.now();
@@ -1144,7 +1173,7 @@ export function createOverview(canvas, opts = {}) {
   const renderTimes = [];
   const clock = new THREE.Clock(); let clockT = 0;
   function markActive() { lastActive = performance.now(); wake(); }
-  function requestRender() { needRender = true; wake(); }
+  function requestRender() { needRender = true; pace.touch(performance.now()); wake(); }
   function isPaused() { return destroyed || fpsMode === 'paused' || document.hidden; }
   function currentMode(now) {
     if (isPaused()) return 'paused';
@@ -1156,25 +1185,30 @@ export function createOverview(canvas, opts = {}) {
     raf = 0;
     if (isPaused()) return;
     raf = requestAnimationFrame(loop);
-    const interval = 1000 / (currentMode(now) === 'active' ? FPS_ACTIVE : FPS_IDLE);
+    const beat = pace.step(now, currentMode(now) === 'active'), interval = 1000 / beat.fps;
     if (now < nextDue - 2 && !needRender) return;
     nextDue = Math.max(nextDue + interval, now + interval * 0.5);
     needRender = false;
-    frame(now);
+    frame(now, beat.motion);
+    if (beat.still && !needRender) stop();       // reduced effects: nothing more is drawn until the next wake()
     renderTimes.push(now); while (renderTimes.length && now - renderTimes[0] > 2000) renderTimes.shift();
   }
   const onVisibility = () => { if (document.hidden) stop(); else wake(); };
   document.addEventListener('visibilitychange', onVisibility);
   function setFps(mode) { fpsMode = mode === 'paused' ? 'paused' : 'auto'; if (fpsMode === 'paused') stop(); else wake(); }
 
-  function frame(now) {
-    const dt = Math.min(clock.getDelta(), 0.1); clockT += dt; const t = clockT;
+  /** Reduced effects: fewer frames, no turning on its own, a lighter halo, and a still scene at rest (pace.js). */
+  function setReduced(on) { if (destroyed || !pace.set(on)) return; if (pace.reduced) controls.autoRotate = false; else lastInteract = -1e9; requestRender(); }
+
+  // `motion` slows down what moves on its own; what fades or grows keeps the real time
+  function frame(now, motion = 1) {
+    const dt = Math.min(clock.getDelta(), 0.1), md = dt * motion; clockT += md; const t = clockT;
     activity *= Math.exp(-dt * 0.8);
     const act = Math.min(1, activity);
-    bloom.strength = (bloomBase + act * (transparent ? 0.08 : 0.1)) * (brain.bloomK ?? 1);
-    brain.update(dt, t, act);
-    eyes.update(dt, t);
-    body.update(dt, t, activity);
+    bloom.strength = pace.halo * (brain.bloom ? brain.bloom.strength * (transparent ? 0.6 : 1) : bloomBase + act * (transparent ? 0.08 : 0.1));
+    brain.update(md, t, act);
+    eyes.update(md, t);
+    body.update(md, t, activity);
     placeSatellites(t);
     updateTree(dt, now);
     updateBeads(dt, now);
@@ -1184,7 +1218,7 @@ export function createOverview(canvas, opts = {}) {
       for (const e of live) { if (e.update(dt)) alive.push(e); else e.dispose(); }
       fx.unshift(...alive); while (fx.length > MAX_FX) fx.shift().dispose();
     }
-    if (!controls.autoRotate && !flight && now - lastInteract > IDLE_MS) controls.autoRotate = true;
+    if (!controls.autoRotate && !pace.reduced && !flight && now - lastInteract > IDLE_MS) controls.autoRotate = true;
     controls.autoRotateSpeed = AUTO_ROTATE + act * 0.6;
     stepFlight(dt);
     controls.update();
@@ -1193,7 +1227,7 @@ export function createOverview(canvas, opts = {}) {
     updateLabels(now);
   }
   resize();
-  frameAll(false);
+  frameAll(false, true);
   wake();
 
   function debug() {
@@ -1241,5 +1275,5 @@ export function createOverview(canvas, opts = {}) {
   }
 
   function setFlags(ids) { flagged = new Set(ids ?? []); treeActive = true; requestRender(); }
-  return { setMascot: (spec) => body.setMascot(spec), setFlags, setScans, setStyle, getStyle: () => style, setTree, applyTreeDiff, setSpine, setMarks, setLit, codeActivity, memoryEvent, setContext, contextReading, onVertebra, onPick, setFps, recenter, flyToVertebra, destroy, debug };
+  return { setMascot: (spec) => body.setMascot(spec), setFlags, setScans, setStyle, setNames, setWords, getStyle: () => style, setTree, applyTreeDiff, setSpine, setMarks, setLit, codeActivity, memoryEvent, setContext, contextReading, onVertebra, onPick, setFps, setReduced, recenter, flyToVertebra, destroy, debug };
 }

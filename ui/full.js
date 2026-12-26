@@ -13,21 +13,36 @@ import { projectCounts } from './engine/tree-layout.js';
 import { overviewGraph, galaxyGraph, createReplayQueue } from './scene-data.js';
 import { renderMarkdown, sanitizeHtml } from './markdown.js';
 import { pauseWhenHidden } from './frugal.js';
+import { watchContext } from './gl-recovery.js';
 import { createHealthPanel } from './health-panel.js';
-import { problemsFor, markMap, recallSummary, historyBody, problemsBody, createRulesPanel } from './inspector.js';
+import { problemsFor, twinsOf, markMap, recallSummary, historyBody, problemsBody, createRulesPanel } from './inspector.js';
 import { FILTER_KEY, parseFilters } from './hud-layout.js';
 import { createColumn } from './column.js';
+import { createMemoryActions, actionsFor } from './memory-actions.js';
+import { createMemoryCopy } from './memory-copy.js';
+import { createMemorySort } from './memory-sort.js';
+import { createFlatMap } from './flat-map.js';
+import { createWeightPanel } from './weight-panel.js';
 import { createSessionBar } from './sessions-bar.js';
 import { createMood, createRecap, recapNotes, recapText, departed } from './activity.js';
-import { createT, applyStrings, normLang, normTheme, LANG_KEY, THEME_KEY } from './i18n.js';
+import { createT, applyStrings, labelWords, normLang, normTheme, LANG_KEY, THEME_KEY, errorText } from './i18n.js';
 import { createFacesView } from './faces-view.js';
 import { createToolsPanel, badgeCount as toolsBadgeCount, flagIds } from './tools-panel.js';
+import { createProjectsPanel } from './projects-panel.js';
+import { createUndoPanel } from './undo-panel.js';
+import { createResumePanel } from './resume-panel.js';
+import { createMyRules } from './rules-panel.js';
 import { createFacesBoard } from './faces-board.js';
 import { badges } from './faces/control.js';
 import { createCard, copyText } from './faces/card.js';
-import { notifyWaiting, ensureNotifyPermission } from './faces/notify.js';
-import { rootsView, cleanPathInput, mascotChoice, mascotValueFor, EMPTY_HINT } from './settings-view.js';
-import { agentColor, agentLabel, agentOf, rawId, sessionKey, shortSession } from './session-key.js';
+import { createHandover } from './handover.js';
+import { notifyWaiting, notifyContext, notifyCoordination, ensureNotifyPermission } from './faces/notify.js';
+import { notifyDanger, showDangerSettings, wireDangerSettings } from './danger.js';
+import { rootsView, cleanPathInput, mascotChoice, mascotValueFor, normNames, EFFECTS_KEY, isReduced, markEffects } from './settings-view.js';
+import { createCoordinationApi } from './coordination/api.js';
+import { createCoordinationView } from './coordination/view.js';
+import { validStage, stagePlan, sideFor, chipTarget, escapeStep } from './coordination/stage.js';
+import { agentColor, agentLabel, agentOf, createAgentsSeen, rawId, sessionKey, shortSession } from './session-key.js';
 import { displayNames, withAgent } from './faces/agent.js';
 
 const T = window.__TAURI__;
@@ -39,8 +54,10 @@ const TOAST_MS = 6000;
 const RECAP_MS = 15000;
 const HINT_KEY = 'aiinteract.hint.v1';     // 'seen' once the anatomy hint was shown
 const HINT_MS = 14000;
+const STAGE_KEY = 'aiinteract.stage.v1';   // 'brain' (default) or 'flat': the view of the memories at start
 const TYPES = ['project', 'feedback', 'user', 'reference', 'unknown'];
-const TYPE_LABEL = { project: 'project', feedback: 'feedback', user: 'user', reference: 'reference', unknown: 'unknown' };
+const typeLabel = (type) => (TYPES.includes(type) ? t(`type.${type}`) : type);
+const agentsSeen = createAgentsSeen(localStorage);   // the AIs connected to the app
 const PULSE_KINDS = new Set(['recall', 'write', 'create', 'delete']);
 const SWAP_FLY_MAX_MS = 1500;     // the flight to the vertebra lasts ~0.6 s; window paused: do not wait longer
 
@@ -54,10 +71,11 @@ const store = {
 };
 let lang = normLang(store.get(LANG_KEY));
 let t = createT(lang);
+const why = (e) => errorText(t, e);
 function fmtDate(v) {
   if (v == null || v === '') return '—';
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('en-US');
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-US');
 }
 
 /** Creates an element; `on` = handlers (never an on* attribute). */
@@ -99,12 +117,17 @@ let faceSessions = [];   // latest get_faces / mem://faces sessions
 let appSettings = null;   // SettingsDto (code folders, mascot), reloaded on mem://settings
 let builtinMascots = [];
 let mascot = null;        // MascotDto of the setting (null = nothing drawn)
-let boardOn = false;      // Faces board shown instead of the map (no engine, no WebGL context)
+let stage = 'brain';      // 'brain' | 'flat' | 'faces' | 'coord': what fills the map area; only the brain owns the engine / WebGL context
 let facesBoard = null;
+let flatMap = null;       // flat map and list of the memories (no WebGL)
+let coordView = null;     // Coordination view (read-only, no WebGL)
+let sideSaved = null;     // right column state to restore when leaving Coordination
 let ov = null;            // overview (createOverview); never both at once
 let palette = null;
 let fpsMode = 'auto';     // last pauseWhenHidden state, applied to every new engine
 let healthPanel = null;
+let memorySort = null;
+let weightPanel = null, memoryCopy = null;
 let rulesPanel = null;   // CLAUDE.md coherence block of the Health tab
 let healthNow = null;    // last health report (card problems, brain tints)
 let recallMode = false;  // search box asks "what would Claude recall?"
@@ -129,7 +152,7 @@ async function switchTo(mode) {
   try {
     await invoke('switch_mode', { mode });
   } catch (e) {
-    toast(`Cannot switch mode: ${e?.message ?? e}`, true);
+    toast(t('msg.mode', { x: why(e) }), true);
   }
 }
 
@@ -182,6 +205,13 @@ function setBrain(online) {
 }
 
 const HOOKS_BUTTON = { absent: 'hooks.install', installed: 'hooks.remove', stale: 'hooks.repair' };
+const connectedAgents = () => agentsSeen.list(Date.now(), ['installed', 'stale'].includes(state.hooks?.state));
+/** A session shows a sign of life: its AI is connected. The health page is redrawn only when that changes its choice. */
+function noteAgent(id) {
+  const before = connectedAgents().sort().join();
+  agentsSeen.note(id, Date.now());
+  if (connectedAgents().sort().join() !== before) { healthPanel?.refresh(); memorySort?.refresh(); }
+}
 const hooksLabel = () => (state.hooks ? t(HOOKS_BUTTON[state.hooks.state] ?? 'hooks.install') : t('hooks.unavailable'));
 
 async function refreshHooks() {
@@ -190,14 +220,14 @@ async function refreshHooks() {
     state.hooks = await invoke('hooks_info');
     $('btnHooks').textContent = hooksLabel();
     $('btnHooks').title = state.hooks.state === 'stale'
-      ? 'ai-interact-hook entries exist but point to a different path, are incomplete, or the relay is missing or older than this app.'
+      ? t('ask.stale')
       : '';
     $('btnHooks').disabled = false;
   } catch (e) {
     state.hooks = null;
     $('btnHooks').textContent = hooksLabel();
     $('btnHooks').disabled = true;
-    $('btnHooks').title = String(e);
+    $('btnHooks').title = why(e);
   }
 }
 
@@ -215,33 +245,28 @@ async function onAskHooks() {
   if (hooksBusy) return;
   await refreshHooks();
   if (state.hooks) await onHooks();
-  else toast(`Hooks unavailable: ${$('btnHooks').title}`, true);
+  else toast(t('msg.hooks', { x: $('btnHooks').title }), true);
 }
 
 async function hooksFlow(info) {
   // absent -> install; stale -> repair (same command: rewrites the path); installed -> remove
   const action = info.state === 'installed' ? 'remove' : info.state === 'stale' ? 'repair' : 'install';
-  const TEXT = {
-    install: ['Install AI-Interact hooks', 'Adds 14 ai-interact-hook entries; other hooks stay untouched.', 'Install', 'Hooks installed'],
-    repair: ['Repair AI-Interact hooks', 'Refreshes the relay and the path of the ai-interact-hook entries (and adds missing ones); other hooks stay untouched.', 'Repair', 'Hooks repaired'],
-    remove: ['Remove AI-Interact hooks', 'Removes only the ai-interact-hook entries; the rest of the file is left as is.', 'Remove', 'Hooks removed'],
-  }[action];
   const ok = await confirmDialog(
-    TEXT[0],
+    t(`ask.${action}`),
     [
-      ['File modified: ', info.settings],
-      ['Backup first saved to: ', info.backups],
-      [TEXT[1], null],
+      [t('ask.file'), info.settings],
+      [t('ask.backup'), info.backups],
+      [t(`ask.${action}Text`), null],
     ],
-    TEXT[2],
+    t(`ask.${action}Ok`),
   );
   if (!ok) return;
   $('btnHooks').disabled = true;
   try {
     const backup = await invoke(action === 'remove' ? 'hooks_uninstall' : 'hooks_install');
-    toast(backup ? `${TEXT[3]}. Backup: ${backup}` : `${TEXT[3]}: settings file already right, left untouched.`);
+    toast(t(backup ? 'ask.withBackup' : 'ask.unchanged', { x: t(`ask.${action}Done`), b: backup }));
   } catch (e) {
-    toast(`Failed: ${e}`, true);
+    toast(t('msg.failed', { x: why(e) }), true);
   }
   await refreshHooks();
 }
@@ -252,9 +277,9 @@ async function onBackfill() {
   b.textContent = t('menu.backfillBusy');
   try {
     const n = await invoke('run_backfill');
-    toast(`Catch-up complete: ${n} event${n > 1 ? 's' : ''} added.`);
+    toast(t('msg.caughtUp', { n }));
   } catch (e) {
-    toast(`Catch-up failed: ${e}`, true);
+    toast(t('msg.catchUp', { x: why(e) }), true);
   } finally {
     b.disabled = false;
     b.textContent = t('menu.backfill');
@@ -271,9 +296,10 @@ function applyGraph(g) {
   state.byNorm = new Map(g.nodes.filter((n) => !n.ghost).map((n) => [norm(n.id), n.id]));
   state.ringByNorm = new Map(g.claudeMd.map((p) => [norm(p), p]));
   state.sessions = new Set(g.sessions.map(sessionKey).filter(Boolean));   // same keys as the events (full ids)
+  state.sessions.forEach(noteAgent);
   for (const slug of [...state.hiddenProjects]) if (!g.projects.some((p) => p.slug === slug)) state.hiddenProjects.delete(slug);
   if (state.view === 'galaxy' && !g.projects.some((p) => p.slug === state.project)) {
-    toast(`Project ${state.project} has no memory left: back to the overview.`);
+    toast(t('msg.projectGone', { x: state.project }));
     if (state.selected && !state.byId.has(state.selected)) select(null);
     leaveGalaxy();
   } else {
@@ -303,9 +329,18 @@ const overviewData = () => ({
   sessions: [...state.sessions],
 });
 
+/** Flat map: the same panel filters as the brain; no index file, no missing link. */
+function pushToFlat() {
+  const g = state.graph;
+  flatMap?.update({ nodes: g.nodes.filter((n) => !n.ghost && !n.isIndex && isVisible(n)), edges: g.edges, projects: g.projects, marks: markMap(healthNow), names: mapNames() });
+}
+/** Words of the project labels on the brain, in the language of the page. */
+const mapWords = () => labelWords(t);
+
 /** Pushes the graph to the live engine: spine, or the galaxy of the single open project. */
 function pushToEngine() {
   updateStats();
+  pushToFlat();
   if (ov) { ov.setSpine(overviewData()); return; }
   if (!engine) return;
   const p = state.graph.projects.find((x) => x.slug === state.project);
@@ -339,6 +374,7 @@ function renderLatest() {
   const list = state.graph.nodes.filter((n) => !n.ghost && !n.isIndex && isVisible(n))
     .sort((a, b) => (Number(b.lastActivity) || 0) - (Number(a.lastActivity) || 0)).slice(0, LATEST_MAX);
   column?.setLatest(list.map((n) => nodeButton(n.id)));
+  memorySort?.refresh();   // same moments: new graph, filters changed
 }
 
 function pushSatellites() {
@@ -368,7 +404,30 @@ function takeCanvas() {
   // last click hit nothing; undefined while no click is resolved.
   c.addEventListener('pointerdown', () => { lastPick = undefined; });
   c.addEventListener('dblclick', () => { if (lastPick === null) switchTo('compact'); });
+  watchContext(c, { isLive: () => $('gl') === c && !!(ov || engine), rebuild: () => rebuildView(c), onFail: noGraphics });
   return c;
+}
+
+/** No 3D for now (graphics card or driver): the flat map takes over, without changing the user's own choice. */
+function noGraphics(e) {
+  toast(t('msg.flatInstead', { x: why(e) }), true);
+  if (stage === 'brain') { setStage('flat', false); flatForNow = true; }
+}
+let flatForNow = false;   // the flat map stands in for the brain: the brain comes back with the graphics driver
+const has3D = () => { const c = document.createElement('canvas'), ok = !!c.getContext('webgl2'); if (ok) loseContext(c); return ok; };
+
+/** The graphics driver restarted: the current view is built again (false: not now, another attempt follows). */
+function rebuildView(lostCanvas) {
+  if (flatForNow && !asleep) {
+    if (!has3D()) return false;
+    setStage('brain', false);
+    return true;
+  }
+  if (asleep || stage !== 'brain') return true;                    // built when the window or the map returns
+  if ((ov || engine) && $('gl') !== lostCanvas) return true;       // already replaced by another view
+  if (swapInFlight) return false;
+  remountView();
+  return true;
 }
 
 /** Destroys the live engine and releases its context. */
@@ -386,7 +445,7 @@ let asleep = false, sleepTimer = 0;
 function onWindowFps(mode) {
   fpsMode = mode; (ov ?? engine)?.setFps(mode);
   windowHidden = mode === 'paused';
-  facesBoard?.show(boardOn && !windowHidden);
+  applyStagePlan();
   sessionBar?.show(!zen && !windowHidden);
   clearTimeout(sleepTimer);
   if (mode === 'paused') sleepTimer = setTimeout(goToSleep, SLEEP_MS);
@@ -396,21 +455,24 @@ function goToSleep() {
   if (swapInFlight) { sleepTimer = setTimeout(goToSleep, SLEEP_MS); return; }
   asleep = true; unmount();
 }
-function wakeUp() {
-  asleep = false;
+/** Builds the current view again: the project's galaxy when it still exists, else the overview. */
+function remountView() {
   queue.hold();
   try {
     if (state.view === 'galaxy' && state.graph.projects.some((p) => p.slug === state.project)) mountGalaxy(state.project);
     else mountOverview();
-  } catch (e) { toast(`Cannot recreate the view: ${e?.message ?? e}`, true); }
-  finally { queue.release(playItem); }
+  } finally { queue.release(playItem); }
+}
+function wakeUp() {
+  asleep = false;
+  try { remountView(); } catch (e) { noGraphics(e); }
 }
 
 function mountOverview() {
   unmount();
   state.view = 'overview'; state.project = null;
-  if (asleep || boardOn) return;      // recreated when the window returns / the board is closed
-  ov = createOverview(takeCanvas(), { palette, mascot, style: visualStyle() });
+  if (asleep || stage !== 'brain') return;      // recreated when the window returns / the board is closed
+  ov = createOverview(takeCanvas(), { palette, mascot, style: visualStyle(), names: mapNames(), words: mapWords(), reduced: reducedEffects() });
   ov.onPick((id) => { lastPick = id; select(id); if (id) showTab('card'); });
   ov.onVertebra((slug) => { lastPick = slug; enterGalaxy(slug).catch(swapFailed); });
   ov.setFps(fpsMode);
@@ -425,8 +487,8 @@ function mountOverview() {
 function mountGalaxy(slug) {
   unmount();
   state.view = 'galaxy'; state.project = slug;
-  if (asleep || boardOn) return;
-  engine = createEngine(takeCanvas(), { palette, mascot });
+  if (asleep || stage !== 'brain') return;
+  engine = createEngine(takeCanvas(), { palette, mascot, reduced: reducedEffects() });
   engine.onPick((id) => { lastPick = id; selectAndFly(id); });
   engine.setHoverLabels(true);
   engine.setLabels($('labelsAll').checked ? 'all' : 'event');
@@ -476,8 +538,8 @@ async function enterGalaxy(slug, after) {
     mounted = true;
   } catch (e) {
     if (seq === swapSeq) {
-      toast(`Cannot open the galaxy of project ${slug}: ${e?.message ?? e}`, true);
-      try { mountOverview(); } catch (e2) { toast(`Cannot recreate the overview: ${e2?.message ?? e2}`, true); }
+      toast(t('msg.galaxy', { p: slug, x: why(e) }), true);
+      try { mountOverview(); } catch (e2) { toast(t('msg.overview', { x: why(e2) }), true); }
     }
   } finally {
     // the most recent swap (or cancelSwap) releases the queue; a superseded swap touches nothing
@@ -485,14 +547,14 @@ async function enterGalaxy(slug, after) {
   }
   if (mounted) after?.();
 }
-const swapFailed = (e) => toast(`Cannot change view: ${e?.message ?? e}`, true);
+const swapFailed = (e) => toast(t('msg.view', { x: why(e) }), true);
 
 /** Back to the overview (button, Esc, project gone). */
 function leaveGalaxy() {
   swapSeq++;
   swapInFlight = false;
   queue.hold();
-  try { mountOverview(); } catch (e) { toast(`Cannot recreate the overview: ${e?.message ?? e}`, true); }
+  try { mountOverview(); } catch (e) { toast(t('msg.overview', { x: why(e) }), true); }
   finally { queue.release(playItem); }
 }
 
@@ -559,19 +621,25 @@ function chip(label, active, color, onToggle, title) {
 }
 
 function renderFilters() {
-  const count = (t) => state.graph.nodes.filter((n) => n.mtype === t).length;
-  $('typeFilters').replaceChildren(...TYPES.map((t) => chip(
-    `${TYPE_LABEL[t]} ${count(t)}`, !state.hiddenTypes.has(t), t === 'unknown' ? 'grey' : colorKeyOfType(t),
-    () => { toggle(state.hiddenTypes, t); onFiltersChanged(); }, `Show or hide the "${TYPE_LABEL[t]}" type`)));
+  const count = (type) => state.graph.nodes.filter((n) => n.mtype === type).length;
+  $('typeFilters').replaceChildren(...TYPES.map((type) => chip(
+    `${typeLabel(type)} ${count(type)}`, !state.hiddenTypes.has(type), type === 'unknown' ? 'grey' : colorKeyOfType(type),
+    () => { toggle(state.hiddenTypes, type); onFiltersChanged(); }, t('chip.type', { x: typeLabel(type) }))));
   $('projectFilters').replaceChildren(...state.graph.projects.map(projectChip));
+  renderProjectCount();
   renderSettings();
+}
+/** Title line of the folded project list: how many, and how many are shown when some are hidden. */
+function renderProjectCount() {
+  const all = state.graph?.projects ?? [], n = all.length, m = all.filter((p) => !state.hiddenProjects.has(p.slug)).length;
+  $('projectCount').textContent = m === n ? String(n) : t('mem.projectsShown', { m, n });
 }
 /** Project chip: click on the name = frame the constellation (shows it again if hidden); the eye = hide/show. */
 function projectChip(p) {
   const on = !state.hiddenProjects.has(p.slug);
   return el('span', { cls: 'mc-chip mc-pchip' + (on ? ' is-on' : '') },
     el('button', {
-      cls: 'mc-pchip-name', text: `${p.label} ${p.count}`, title: `Open the galaxy of project ${p.slug}`,
+      cls: 'mc-pchip-name', text: `${p.label} ${p.count}`, title: t('chip.open', { x: p.slug }),
       attrs: { type: 'button' },
       on: { click: () => {
         if (state.hiddenProjects.has(p.slug)) { state.hiddenProjects.delete(p.slug); onFiltersChanged(); }
@@ -579,7 +647,7 @@ function projectChip(p) {
       } },
     }),
     el('button', {
-      cls: 'mc-pchip-eye', text: on ? '◉' : '○', title: on ? 'Hide this project' : 'Show this project',
+      cls: 'mc-pchip-eye', text: on ? '◉' : '○', title: t(on ? 'chip.hide' : 'chip.show'),
       attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': `${on ? 'Hide' : 'Show'} project ${p.label}` },
       on: { click: () => { toggle(state.hiddenProjects, p.slug); onFiltersChanged(); } },
     }));
@@ -624,11 +692,11 @@ function checkRow(label, checked, onChange, color) {
 }
 function renderSettings() {
   if (!$('setTypes')) return;
-  const count = (t) => state.graph.nodes.filter((n) => n.mtype === t).length;
-  $('setTypes').replaceChildren(...TYPES.map((t) => checkRow(`${TYPE_LABEL[t]} (${count(t)})`, !state.hiddenTypes.has(t), (v) => {
-    if (v) state.hiddenTypes.delete(t); else state.hiddenTypes.add(t);
+  const count = (type) => state.graph.nodes.filter((n) => n.mtype === type).length;
+  $('setTypes').replaceChildren(...TYPES.map((type) => checkRow(`${typeLabel(type)} (${count(type)})`, !state.hiddenTypes.has(type), (v) => {
+    if (v) state.hiddenTypes.delete(type); else state.hiddenTypes.add(type);
     onFiltersChanged();
-  }, t === 'unknown' ? 'grey' : colorKeyOfType(t))));
+  }, type === 'unknown' ? 'grey' : colorKeyOfType(type))));
   $('setProjects').replaceChildren(...state.graph.projects.map((p) => checkRow(`${p.label} (${p.count})`, !state.hiddenProjects.has(p.slug), (v) => {
     if (v) state.hiddenProjects.delete(p.slug); else state.hiddenProjects.add(p.slug);
     onFiltersChanged();
@@ -641,9 +709,9 @@ function renderCodeFolders() {
   column?.setRoots(roots.length);
   const list = $('setRoots');
   if (!list) return;
-  list.replaceChildren(...(empty ? [el('li', { cls: 'mc-root-none', text: 'No code folder yet.' })]
+  list.replaceChildren(...(empty ? [el('li', { cls: 'mc-root-none', text: t('set.noFolder') })]
     : roots.map((r) => el('li', {}, el('span', { text: r }),
-      el('button', { cls: 'mc-btn', text: 'Remove', attrs: { type: 'button', 'aria-label': `Remove ${r}` }, on: { click: () => saveRoots(roots.filter((x) => x !== r)) } })))));
+      el('button', { cls: 'mc-btn', text: t('set.remove'), attrs: { type: 'button', 'aria-label': t('set.removeX', { x: r }) }, on: { click: () => saveRoots(roots.filter((x) => x !== r)) } })))));
   renderHint();
 }
 
@@ -658,7 +726,7 @@ function renderHint() {
   $('btnEmptyAdd').hidden = !empty;
   $('btnHintOk').hidden = empty;
   if (empty) {
-    $('mapHintText').textContent = EMPTY_HINT;
+    $('mapHintText').textContent = t('hint.empty');
     hint.classList.remove('is-fading');
     hint.hidden = state.view === 'galaxy';
     return;
@@ -682,14 +750,14 @@ function dismissHint() {
 }
 function showRootNotes(notices, error) {
   $('rootNotes').replaceChildren(...(error ? [el('div', { cls: 'mc-set-error', text: error })] : []),
-    ...(notices ?? []).map((n) => el('div', { text: n })));
+    ...(notices ?? []).map((n) => el('div', { text: why(n) })));
 }
 async function saveRoots(roots) {
   try {
     const r = await invoke('set_code_roots', { roots });
     appSettings = { ...appSettings, codeRoots: r.roots };
     showRootNotes(r.notices);
-  } catch (e) { showRootNotes([], String(e?.message ?? e)); return false; }
+  } catch (e) { showRootNotes([], why(e)); return false; }
   renderCodeFolders();
   return true;
 }
@@ -702,9 +770,9 @@ async function addRoot() {
 function renderMascotChoice() {
   const sel = $('mascotSelect');
   const c = mascotChoice(appSettings?.mascot ?? null, builtinMascots);
-  sel.replaceChildren(el('option', { text: 'None', attrs: { value: 'none' } }),
+  sel.replaceChildren(el('option', { text: t('set.mascotNone'), attrs: { value: 'none' } }),
     ...builtinMascots.map((n) => el('option', { text: n, attrs: { value: `builtin:${n}` } })),
-    el('option', { text: 'Custom file…', attrs: { value: 'custom' } }));
+    el('option', { text: t('set.mascotCustom'), attrs: { value: 'custom' } }));
   // a half-filled "Custom file..." choice (no path applied yet) stays on screen
   const pending = sel.dataset.pending === '1' && c.select === 'none';
   sel.value = pending ? 'custom' : c.select;
@@ -722,32 +790,33 @@ async function applyMascot(select) {
     appSettings = { ...appSettings, mascot: value };
     err.hidden = true;
   } catch (e) {
-    err.textContent = String(e?.message ?? e); err.hidden = false;
+    err.textContent = why(e); err.hidden = false;
     renderMascotChoice();   // the stored mascot stays selected
   }
 }
-// ------------------------------------------------------------------ settings: overview style (Neural / Circuit / Helix / Swarm)
-const STYLES = ['neural', 'circuit', 'helix', 'swarm'];
-const STYLE_BTN = { neural: 'btnNeural', circuit: 'btnCircuit', helix: 'btnHelix', swarm: 'btnSwarm' };
-const STYLE_HINT = { neural: 'hint.text', circuit: 'hint.textCircuit', helix: 'hint.textHelix', swarm: 'hint.textSwarm' };
+// ------------------------------------------------------------------ settings: overview style (Neural / Strings / Atom / Tokamak)
+const STYLES = ['neural', 'strings', 'atom', 'tokamak'];
+const STYLE_HINT = { neural: 'hint.text', strings: 'hint.textStrings', atom: 'hint.textAtom', tokamak: 'hint.textTokamak' };
 const visualStyle = () => (STYLES.includes(appSettings?.visualStyle) ? appSettings.visualStyle : 'neural');
 async function saveStyle(style) {
   try {
     const s = await invoke('set_visual_style', { style });
     appSettings = { ...appSettings, visualStyle: s?.visualStyle ?? style };
-  } catch (e) { toast(`Cannot change the brain style: ${e?.message ?? e}`, true); }
+  } catch (e) { toast(t('set.styleError', { x: why(e) }), true); }
   syncStyle();
 }
 function syncStyle() {
-  const cur = visualStyle();
-  $('styleSelect').value = cur;
-  for (const [id, on] of STYLES.map((s) => [STYLE_BTN[s], s === cur])) {
-    $(id).classList.toggle('is-on', on);
-    $(id).setAttribute('aria-pressed', String(on));
-  }
+  $('styleSelect').value = visualStyle();
   ov?.setStyle(visualStyle());   // no-op when unchanged
   if (!$('mapHint').hidden) renderHint();
 }
+// ------------------------------------------------------------------ settings: names written on the map (this PC's window only)
+const NAMES_KEY = 'aiinteract.mapNames.v1';
+const mapNames = () => normNames(store.get(NAMES_KEY));
+function setMapNames(v) { store.set(NAMES_KEY, normNames(v)); ov?.setNames(mapNames()); flatMap?.update({ names: mapNames() }); memorySort?.refresh(); resumePanel?.redraw(); }
+// ------------------------------------------------------------------ settings: reduced effects (this PC, both windows)
+const reducedEffects = () => isReduced(store.get(EFFECTS_KEY));
+function setReducedEffects(on) { store.set(EFFECTS_KEY, on ? 'reduced' : 'full'); markEffects(document.documentElement, on); (ov ?? engine)?.setReduced(on); }
 // ------------------------------------------------------------------ settings: context limit (Auto / 200k / 1M)
 const CTX_LIMITS = ['auto', '200k', '1m'];
 const ctxLimit = () => (CTX_LIMITS.includes(appSettings?.contextLimit) ? appSettings.contextLimit : 'auto');
@@ -755,7 +824,7 @@ async function saveCtxLimit(limit) {
   try {
     const s = await invoke('set_context_limit', { limit });
     appSettings = { ...appSettings, contextLimit: s?.contextLimit ?? limit };
-  } catch (e) { toast(`Cannot change the context limit: ${e?.message ?? e}`, true); }
+  } catch (e) { toast(t('set.limitError', { x: why(e) }), true); }
   $('ctxLimitSelect').value = ctxLimit();
 }
 async function loadAppSettings() {
@@ -769,6 +838,8 @@ async function loadAppSettings() {
   syncStyle();
   $('ctxLimitSelect').value = ctxLimit();
   $('notifyWaitBox').checked = !!appSettings?.notifyOnWait;
+  $('notifyCtxBox').checked = !!appSettings?.notifyOnContext;
+  showDangerSettings(document, appSettings);
   facesView?.update({ settings: appSettings });
   facesBoard?.update({ settings: appSettings });
   sessionBar?.update({ settings: appSettings });
@@ -800,7 +871,7 @@ async function runSearch() {
     if (seq !== searchSeq) return;
     state.hits = new Set();
     recalled = null;
-    toast(`Search failed: ${e}`, true);
+    toast(t('msg.search', { x: why(e) }), true);
   }
   renderResults();
   applyInspector();
@@ -810,7 +881,9 @@ async function runSearch() {
 /** Health report received: panel, card problems and brain tints. */
 function onHealth(h) {
   healthNow = h;
+  flatMap?.update({ marks: markMap(h) });
   healthPanel?.update(h);
+  memorySort?.refresh();
   applyInspector();
   if (state.memory && state.selected) fillProblems(state.selected);
 }
@@ -823,20 +896,35 @@ function applyInspector() {
   if (recallMode && recalled) for (const p of recalled.files) ov.memoryEvent({ kind: 'claude_md_load', path: p });
 }
 
+/** `applyStrings` fills the search field from `data-i18n-ph`: that key follows the mode. */
+function setSearchHint() {
+  const s = $('search');
+  s.dataset.i18nPh = recallMode ? 'recall.ph' : 'mem.search';
+  s.placeholder = t(s.dataset.i18nPh);
+}
+
 function toggleRecall() {
   recallMode = !recallMode;
   $('recallToggle').setAttribute('aria-pressed', String(recallMode));
   $('recallToggle').classList.toggle('is-on', recallMode);
-  $('search').placeholder = recallMode ? 'What would Claude recall for this question?' : 'Search memories: name, description, content';
+  setSearchHint();
   recalled = null;
   state.query = $('search').value.trim();
   runSearch();
 }
 
+/** The block of the memory shown, built once per memory: a redraw of the card keeps what is being typed. */
+let actions = null;   // { id, panel }
+function actionsBlock(n) {
+  if (actions?.id !== n.id) actions = { id: n.id, panel: createMemoryActions(n, { t: (k, v) => t(k, v), agents: connectedAgents, copy: copyText, toast }) };
+  actions.panel.refresh();
+  actions.panel.setTwins(twinsOf(healthNow, n.id));
+  return actions.panel.root;
+}
 function fillProblems(id) {
   const host = document.getElementById('cardProblems');
   if (!host || state.selected !== id) return;
-  host.replaceChildren(problemsBody(problemsFor(healthNow, id), (x) => state.byId.get(x) ? nodeLabel(state.byId.get(x)) : stem(x), selectAndFly));
+  host.replaceChildren(problemsBody(problemsFor(healthNow, id), (x) => state.byId.get(x) ? nodeLabel(state.byId.get(x)) : stem(x), selectAndFly, t));
 }
 
 async function fillHistory(id) {
@@ -845,22 +933,23 @@ async function fillHistory(id) {
   try {
     const h = await invoke('memory_history', { path: id });
     if (state.selected !== id || !document.getElementById('cardHistory')) return;
-    host.replaceChildren(historyBody(h, Date.now()));
+    host.replaceChildren(historyBody(h, Date.now(), t));
   } catch (e) {
-    host.replaceChildren(el('p', { cls: 'mc-muted', text: `History unavailable: ${e}` }));
+    host.replaceChildren(el('p', { cls: 'mc-muted', text: t('hist.failed', { x: why(e) }) }));
   }
 }
 function renderResults() {
   const box = $('results');
+  flatMap?.setHits(state.hits ?? null);
   if (!state.hits) { box.hidden = true; box.replaceChildren(); return; }
   const found = state.graph.nodes.filter((n) => !n.ghost && state.hits.has(norm(n.id)));
   const shown = found.filter(isVisible);
   const hidden = found.length - shown.length;
   const head = el('div', { cls: 'mc-results-head',
-    text: `${shown.length} result${shown.length > 1 ? 's' : ''}` + (hidden ? ` (${hidden} hidden by filters)` : '') });
+    text: [t('find.results', { n: shown.length }), hidden ? t('find.hidden', { n: hidden }) : ''].filter(Boolean).join(' ') });
   const extra = [];
   if (recallMode && recalled) {
-    if (recalled.empty) extra.push(el('p', { cls: 'mc-empty', text: 'Nothing matches: Claude would not recall anything here. A memory may be missing.' }));
+    if (recalled.empty) extra.push(el('p', { cls: 'mc-empty', text: t('recall.none') }));
     for (const r of recalled.rules) {
       extra.push(el('button', { cls: 'mc-result mc-rule-hit', attrs: { type: 'button' }, title: `${r.path}:${r.line}`,
         on: { click: () => openInEditor(r.path) } }, el('span', { text: r.text })));
@@ -879,6 +968,7 @@ function selectAndFly(id) {
   const p = select(id);
   if (!id) return p;
   showTab('card');
+  if (stage === 'flat') { flatMap.reveal(id); return p; }
   const slug = state.byId.get(id)?.project;
   if (engine && state.project === slug) engine.flyTo(id);
   else if (slug) enterGalaxy(slug, () => { if (state.selected === id) { engine?.highlight(id); engine?.flyTo(id); } }).catch(swapFailed);
@@ -889,7 +979,7 @@ function selectAndFly(id) {
 // Three tabs (Activity, Memory, Code); the card, health, face styles and settings are sub-pages with a
 // "Back" bar that returns to the tab they were opened from.
 const TABS = { activity: 'paneActivity', memory: 'paneMemory', code: 'paneCode' };
-const SUBPAGES = { card: ['paneCard', 'pane.card'], health: ['paneHealth', 'pane.health'], tools: ['paneTools', 'pane.tools'], faces: ['paneFaces', 'pane.faces'], settings: ['paneSettings', 'pane.settings'] };
+const SUBPAGES = { card: ['paneCard', 'pane.card'], health: ['paneHealth', 'pane.health'], tools: ['paneTools', 'pane.tools'], projects: ['paneProjects', 'pane.projects'], myrules: ['paneMyRules', 'pane.myrules'], undo: ['paneUndo', 'pane.undo'], resume: ['paneResume', 'pane.resume'], faces: ['paneFaces', 'pane.faces'], settings: ['paneSettings', 'pane.settings'] };
 let currentTab = 'activity', currentPage = 'activity';
 function showTab(name) {
   const sub = Object.hasOwn(SUBPAGES, name);
@@ -907,12 +997,28 @@ function showTab(name) {
   if (sub) { $('subTitle').dataset.i18n = SUBPAGES[name][1]; $('subTitle').textContent = t(SUBPAGES[name][1]); }
   if (sub && !zen && !sideOpen()) setSide(true);
   facesView?.show(name === 'faces');
+  projectsPanel?.show(name === 'projects');
+  undoPanel?.show(name === 'undo');
+  resumePanel?.show(name === 'resume');
+  myRules?.show(name === 'myrules');
+  if (name === 'settings') memoryCopy?.open();
+  if (name === 'memory' && weightPanel) invoke('memory_weight').then((w) => weightPanel.update(w)).catch(() => weightPanel.fail());   // read again on open
   if (name === 'health' && healthPanel) {   // recomputed on open
     invoke('get_health').then(onHealth).catch(() => {});
     invoke('claude_md_check').then((r) => rulesPanel?.update(r)).catch(() => {});
   }
 }
+/** Shortcuts of the menu and of the Memory tab: Settings, at the copy of the memory. */
+function openCopy() {
+  showTab('settings');
+  $('copyTitle').scrollIntoView({ block: 'start' });
+  $('memoryCopy').querySelector('input')?.focus({ preventScroll: true });
+}
 let toolsPanel = null;
+let myRules = null;   // "Are my rules followed?"
+let projectsPanel = null;   // project health (application only: browser mode has no backend for it)
+let undoPanel = null;       // the same for the page that puts files back
+let resumePanel = null;     // "Where was I?" (application only as well)
 /** Tool runs: the panel, the menu badge and the red flags on the code tree. */
 function onTools(dto) {
   toolsPanel?.setState(dto);
@@ -957,6 +1063,7 @@ let cardSeq = 0;
 async function select(id) {
   state.selected = id || null;
   engine?.highlight(state.selected);
+  flatMap?.setSelected(state.selected);
   const seq = ++cardSeq;
   if (!id) { state.memory = null; renderEmptyCard(); return; }
   const node = state.byId.get(id);
@@ -969,14 +1076,14 @@ async function select(id) {
   } catch (e) {
     if (seq !== cardSeq) return;
     state.memory = null;
-    $('card').replaceChildren(el('p', { cls: 'mc-empty', text: `Memory unreadable: ${e}` }));
+    $('card').replaceChildren(el('p', { cls: 'mc-empty', text: t('mcard.unreadable', { x: why(e) }) }));
   }
 }
 let cardTimer = 0;
 function refreshCardSoon() { clearTimeout(cardTimer); cardTimer = setTimeout(() => select(state.selected), 200); }
 
 function renderEmptyCard() {
-  $('card').replaceChildren(el('p', { cls: 'mc-empty', text: 'Click a memory on the map, a search result or a line of the activity feed to show its card.' }));
+  $('card').replaceChildren(el('p', { cls: 'mc-empty', text: t('mcard.empty') }));
 }
 
 function cardHeader(n, subtitle) {
@@ -996,7 +1103,7 @@ function section(title, ...content) {
 }
 
 function linkList(ids) {
-  if (!ids.length) return el('p', { cls: 'mc-muted', text: 'none' });
+  if (!ids.length) return el('p', { cls: 'mc-muted', text: t('mcard.none') });
   return el('div', { cls: 'mc-links' }, ...ids.map((id) => nodeButton(id)));
 }
 
@@ -1009,34 +1116,37 @@ function renderMemoryCard(m) {
     if (!a) return;
     e.preventDefault();
     const id = resolveWikilink(a.dataset.target, m);
-    if (id) selectAndFly(id); else toast(`Link "${a.dataset.target}": no matching memory.`, true);
+    if (id) selectAndFly(id); else toast(t('msg.link', { x: a.dataset.target }), true);
   });
   const sessions = m.sessions.length
     ? el('div', { cls: 'mc-sessions' }, ...m.sessions.map((s) => el('code', { text: shortSession(s), title: s })))
-    : el('p', { cls: 'mc-muted', text: 'none' });
+    : el('p', { cls: 'mc-muted', text: t('mcard.none') });
 
-  $('card').replaceChildren(
-    cardHeader(n, `${TYPE_LABEL[n.mtype] ?? n.mtype} · ${projectLabel(n.project)}${n.isIndex ? ' · index' : ''}`),
+  const typing = document.activeElement?.closest?.('.mc-act') ? document.activeElement : null;
+  $('card').replaceChildren(...[
+    cardHeader(n, `${typeLabel(n.mtype)} · ${projectLabel(n.project)}${n.isIndex ? ` · ${t('mcard.index')}` : ''}`),
     n.description ? el('p', { cls: 'mc-desc', text: n.description }) : null,
-    section('Frontmatter', fields([
-      ['name', n.name], ['description', n.description], ['type', n.mtype],
-      ['modified', m.modified], ['originSessionId', m.originSession],
+    actionsFor(n).length ? section(t('act.title'), actionsBlock(n)) : null,
+    section(t('mcard.header'), fields([
+      [t('mcard.name'), n.name], [t('mcard.desc'), n.description], [t('mcard.type'), typeLabel(n.mtype)],
+      [t('mcard.modified'), m.modified], [t('mcard.origin'), m.originSession],
     ])),
-    section('Usage', fields([
-      ['Recalls', m.recalls], ['Writes', m.writes],
-      ['Last recall', fmtDate(m.lastRecall)], ['Last write', fmtDate(m.lastWrite)],
-      ['Last activity', fmtDate(n.lastActivity)], ['Modified (frontmatter)', fmtDate(m.modified)],
+    section(t('mcard.usage'), fields([
+      [t('mcard.recalls'), m.recalls], [t('mcard.writes'), m.writes],
+      [t('mcard.lastRecall'), fmtDate(m.lastRecall)], [t('mcard.lastWrite'), fmtDate(m.lastWrite)],
+      [t('mcard.lastActivity'), fmtDate(n.lastActivity)], [t('mcard.modifiedAt'), fmtDate(m.modified)],
     ])),
-    section('Usage history', el('div', { attrs: { id: 'cardHistory' } }, el('p', { cls: 'mc-muted', text: 'Loading…' }))),
-    section('Problems', el('div', { attrs: { id: 'cardProblems' } })),
-    section(`Sessions (${m.sessions.length})`, sessions),
-    section(`Outgoing links (${m.linksOut.length})`, linkList(m.linksOut)),
-    section(`Incoming links (${m.linksIn.length})`, linkList(m.linksIn)),
-    section('Content', body),
+    section(t('mcard.history'), el('div', { attrs: { id: 'cardHistory' } }, el('p', { cls: 'mc-muted', text: t('mcard.loading') }))),
+    section(t('mcard.problems'), el('div', { attrs: { id: 'cardProblems' } })),
+    section(t('mcard.sessions', { x: m.sessions.length }), sessions),
+    section(t('mcard.out', { x: m.linksOut.length }), linkList(m.linksOut)),
+    section(t('mcard.in', { x: m.linksIn.length }), linkList(m.linksIn)),
+    section(t('mcard.content'), body),
     el('div', { cls: 'mc-card-actions' },
       el('code', { cls: 'mc-path', text: n.id, title: n.id }),
-      el('button', { cls: 'mc-btn is-accent', text: 'Open in editor', attrs: { type: 'button' }, on: { click: () => openInEditor(n.id) } })),
-  );
+      el('button', { cls: 'mc-btn is-accent', text: t('mcard.open'), attrs: { type: 'button' }, on: { click: () => openInEditor(n.id) } })),
+  ].filter(Boolean));
+  if (typing?.isConnected) typing.focus({ preventScroll: true });
   fillProblems(n.id);
   fillHistory(n.id);
 }
@@ -1044,14 +1154,12 @@ function renderMemoryCard(m) {
 function renderGhostCard(n) {
   const linksIn = state.graph.edges.filter((e) => e.to === n.id).map((e) => e.from);
   const ambiguous = n.ghost === 'ambiguous';
-  $('card').replaceChildren(
-    cardHeader(n, `${ambiguous ? 'ambiguous link' : 'link not found'} · ${projectLabel(n.project)}`),
-    el('p', { cls: 'mc-desc', text: ambiguous
-      ? `Several memories are named "${n.name}": the link [[${n.name}]] does not point to any one of them.`
-      : `No memory is named "${n.name}".` }),
-    ambiguous ? section(`Candidates (${n.candidates?.length ?? 0})`, linkList(n.candidates ?? [])) : null,
-    section(`Incoming links (${linksIn.length})`, linkList(linksIn)),
-  );
+  $('card').replaceChildren(...[
+    cardHeader(n, `${t(ambiguous ? 'mcard.ambiguous' : 'mcard.ghost')} · ${projectLabel(n.project)}`),
+    el('p', { cls: 'mc-desc', text: t(ambiguous ? 'mcard.several' : 'mcard.noneNamed', { x: n.name }) }),
+    ambiguous ? section(t('mcard.candidates', { x: n.candidates?.length ?? 0 }), linkList(n.candidates ?? [])) : null,
+    section(t('mcard.in', { x: linksIn.length }), linkList(linksIn)),
+  ].filter(Boolean));
 }
 
 /** [[x]] -> the node resolved by the link engine (outgoing links), otherwise a memory with the same name. */
@@ -1065,7 +1173,7 @@ function resolveWikilink(target, m) {
 }
 
 async function openInEditor(path) {
-  try { await invoke('open_in_editor', { path }); } catch (e) { toast(String(e), true); }
+  try { await invoke('open_in_editor', { path }); } catch (e) { toast(why(e), true); }
 }
 
 // ------------------------------------------------------------------ live events
@@ -1074,9 +1182,11 @@ function onEvent(e) {
   const id = e.path ? state.byNorm.get(norm(e.path)) ?? null : null;
   const sk = sessionKey(e.session);
   let satChanged = false;
+  if (sk) noteAgent(sk);
   if (sk && e.kind !== 'session_end' && !state.sessions.has(sk)) { state.sessions.add(sk); satChanged = true; }
   else if (e.kind === 'session_end' && sk && state.sessions.delete(sk)) satChanged = true;
   toScene({ type: 'mem', e, id, satChanged });
+  if (id && PULSE_KINDS.has(e.kind)) flatMap?.pulse(id);
   const n = id ? state.byId.get(id) : null;
   column?.memory(e, id, n ? nodeLabel(n) : null);
   recap.memory(e);
@@ -1142,12 +1252,13 @@ function hideRecap() {
 // ------------------------------------------------------------------ live sessions (bottom bar)
 let liveSessions = [];
 let facesSeen = false;           // the first snapshot never notifies
+const ctxSeen = new Map();       // session id -> context level already told
 const faceCtx = new Map();       // session id -> last mem://context reading
 let sessionCard = null;
 /** Wait timers, context warnings and the open card follow the sessions and the clock. */
 function refreshControl() {
   const now = Date.now();
-  facesBoard?.update({ badges: badges(liveSessions, faceCtx, now, lastToolsDto?.issues?.sessions) });
+  facesBoard?.update({ badges: badges(liveSessions, faceCtx, now, lastToolsDto?.issues?.sessions, t) });
   sessionCard?.update({ sessions: liveSessions, ctx: faceCtx }, now);
 }
 /** Who did a feed line, once several sessions are live: { name, agent, label } or null. */
@@ -1157,8 +1268,9 @@ function whoOf(sid) {
 }
 function onFaces(sessions) {
   const names = displayNames(liveSessions);
-  for (const s of departed(liveSessions, sessions)) { showRecap(s.id, names.get(s.id)); faceCtx.delete(s.id); }
-  notifyWaiting(facesSeen ? liveSessions : null, sessions, appSettings);
+  for (const s of departed(liveSessions, sessions)) { showRecap(s.id, names.get(s.id)); faceCtx.delete(s.id); ctxSeen.delete(s.id); }
+  notifyWaiting(facesSeen ? liveSessions : null, sessions, appSettings, { t });
+  notifyDanger(facesSeen ? liveSessions : null, sessions, appSettings, { t });
   facesSeen = true;
   liveSessions = sessions;
   refreshControl();
@@ -1166,6 +1278,8 @@ function onFaces(sessions) {
   facesBoard?.update({ sessions });
   sessionBar?.update({ sessions });
   toolsPanel?.refresh();
+  resumePanel?.poke();
+  myRules?.poke();
   updateStats();
 }
 
@@ -1231,19 +1345,39 @@ function recenterView() {
   if (engine) engine.recenter(); else ov?.recenter();
 }
 
-/** "Brain" / "Faces" toolbar switch: the map is replaced by the Faces board (engine destroyed) and back. */
-function setBoard(on) {
-  if (boardOn === !!on) return;
-  boardOn = !!on;
+/** What the current stage keeps alive (stage.js decides): the Faces board and the Coordination view stop reading while the
+ *  window is hidden, Coordination also in Zen. */
+function applyStagePlan() {
+  const plan = stagePlan(stage, { windowHidden, zen });
+  flatMap?.show(plan.flat);
+  facesBoard?.show(plan.faces);
+  coordView?.show(plan.coordOpen);
+}
+
+/** "Brain" / "Map" / "Faces" / "Coordination" toolbar switch: the brain is replaced by a board (engine destroyed) and back.
+ *  The choice between the brain and the flat map is kept for the next start (`keep` false: not the user's choice). */
+function setStage(next, keep = true) {
+  next = validStage(next, { browser: !!window.__AI_BROWSER__ });
+  flatForNow = false;
+  if (keep && (next === 'brain' || next === 'flat')) store.set(STAGE_KEY, next);
+  if (stage === next) return;
+  const prev = stage;
+  stage = next;
   cancelSwap();
-  $('mapSection').classList.toggle('is-board', boardOn);
-  $('facesBoard').hidden = !boardOn;
-  $('btnBrain').classList.toggle('is-on', !boardOn);
-  $('btnBrain').setAttribute('aria-pressed', String(!boardOn));
-  $('btnFaces').classList.toggle('is-on', boardOn);
-  $('btnFaces').setAttribute('aria-pressed', String(boardOn));
-  if (boardOn) { unmount(); facesBoard.show(!windowHidden); }
-  else { facesBoard.show(false); if (!asleep) mountOverview(); }
+  $('mapSection').classList.toggle('is-board', stage !== 'brain');
+  $('flatBoard').hidden = stage !== 'flat';
+  $('facesBoard').hidden = stage !== 'faces';
+  $('coordBoard').hidden = stage !== 'coord';
+  for (const [id, s] of [['btnBrain', 'brain'], ['btnFlat', 'flat'], ['btnFaces', 'faces'], ['btnCoord', 'coord']]) {
+    $(id).classList.toggle('is-on', stage === s);
+    $(id).setAttribute('aria-pressed', String(stage === s));
+  }
+  const side = sideFor(prev, stage, { open: sideOpen(), saved: sideSaved });
+  sideSaved = side.saved;
+  if (side.apply !== null) setSide(side.apply, false);   // never saved: the user's own choice comes back on leaving
+  if (stage !== 'brain') unmount();
+  else if (!asleep) { try { mountOverview(); } catch (e) { noGraphics(e); return; } }
+  applyStagePlan();
 }
 
 // ------------------------------------------------------------------ Zen: only the visual
@@ -1254,6 +1388,7 @@ function setZen(on) {
   $('btnZenExit').hidden = !zen;   // not only invisible: gone from the tab order and the accessibility tree
   $('sidePanel').inert = zen || !sideOpen();
   sessionBar?.show(!zen && !windowHidden);
+  applyStagePlan();
   closeMenu();
   if (zen) hideRecap();
 }
@@ -1271,12 +1406,21 @@ function closeMenu() {
 }
 
 // ------------------------------------------------------------------ language and theme
+/** The tray menu is drawn by the program, in the language of this page (no tray of its own in browser mode). */
+function sendTrayLabels() {
+  const keys = ['show', 'compact', 'full', 'toFaces', 'toBrain', 'browser', 'clickThrough', 'hooks', 'autostart', 'quit', 'tip'];
+  T.event.emit?.('ui://tray-labels', Object.fromEntries(keys.map((k) => [k, t(`tray.${k}`)])))?.catch?.(() => {});
+}
 function applyLook() {
   document.documentElement.lang = lang;
   document.documentElement.dataset.theme = normTheme(store.get(THEME_KEY));
   applyStrings(document, t);
+  sendTrayLabels();
   $('langSelect').value = lang;
   $('themeSelect').value = normTheme(store.get(THEME_KEY));
+  $('namesSelect').value = mapNames();
+  $('reducedBox').checked = reducedEffects();
+  markEffects(document.documentElement, reducedEffects());
   if (hooksChecked) $('btnHooks').textContent = hooksLabel();
   setSide(sideOpen(), false);
   setHealthBadge(healthCount);
@@ -1289,7 +1433,26 @@ function setLang(v) {
   store.set(LANG_KEY, lang);
   applyLook();
   column?.setLang(t, lang);
+  coordView?.setLang();
+  ov?.setWords(mapWords());
+  flatMap?.refresh();
+  weightPanel?.setLang(t, lang);
+  memoryCopy?.refresh();
+  if (state.graph) renderFilters();
+  healthPanel?.refresh();
+  memorySort?.refresh();
+  rulesPanel?.refresh();
+  renderResults();
+  if (state.selected) select(state.selected); else renderEmptyCard();
+  renderCodeFolders();
+  renderMascotChoice();
+  projectsPanel?.redraw();
+  undoPanel?.redraw();
+  resumePanel?.redraw();
+  myRules?.redraw();
   sessionBar?.refresh();
+  facesBoard?.update({});
+  refreshControl();
   if (!$('recap').hidden) hideRecap();
 }
 function setTheme(v) { store.set(THEME_KEY, normTheme(v)); applyLook(); }
@@ -1298,7 +1461,9 @@ function setTheme(v) { store.set(THEME_KEY, normTheme(v)); applyLook(); }
 function onEscape() {
   if (zen) { setZen(false); return; }
   if (!$('mainMenu').hidden) { closeMenu(); $('btnMenu').focus(); return; }
-  if (boardOn) return;
+  const step = escapeStep({ zen: false, menu: false, stage, viewHandled: stage === 'coord' && coordView?.handleEscape() });
+  if (step === 'flat') { if (state.selected) select(null); else flatMap?.back(); return; }   // the card first, then the open bubble
+  if (step !== 'map') return;
   if (state.view === 'galaxy' && !state.selected) leaveGalaxy();
   else recenterView();
 }
@@ -1318,8 +1483,11 @@ async function start() {
   $('btnHooks').addEventListener('click', onHooks);
   $('btnBackfill').addEventListener('click', onBackfill);
   $('btnCompact').addEventListener('click', () => { closeMenu(); switchTo('compact'); });
-  $('btnBrain').addEventListener('click', () => setBoard(false));
-  $('btnFaces').addEventListener('click', () => setBoard(true));
+  $('btnBrain').addEventListener('click', () => setStage('brain'));
+  $('btnFlat').addEventListener('click', () => setStage('flat'));
+  $('btnFaces').addEventListener('click', () => setStage('faces'));
+  $('btnCoord').hidden = !!window.__AI_BROWSER__;   // browser mode has no backend reader for it
+  $('btnCoord').addEventListener('click', () => setStage('coord'));
   $('btnZen').addEventListener('click', () => setZen(!zen));
   $('btnZenExit').addEventListener('click', () => setZen(false));
   $('btnMenu').addEventListener('click', (e) => { e.stopPropagation(); if ($('mainMenu').hidden) openMenu(); else closeMenu(); });
@@ -1328,10 +1496,18 @@ async function start() {
   $('menuSettings').addEventListener('click', () => showTab('settings'));
   $('menuFaces').addEventListener('click', () => showTab('faces'));
   $('menuTools').addEventListener('click', () => showTab('tools'));
+  $('menuProjects').hidden = !!window.__AI_BROWSER__;
+  $('menuProjects').addEventListener('click', () => showTab('projects'));
+  $('menuUndo').hidden = !!window.__AI_BROWSER__;
+  $('menuUndo').addEventListener('click', () => showTab('undo'));
+  $('menuMyRules').addEventListener('click', () => showTab('myrules'));
   $('menuHealth').addEventListener('click', () => showTab('health'));
-  for (const s of STYLES) $(STYLE_BTN[s]).addEventListener('click', () => { if (visualStyle() !== s) saveStyle(s); });
-  // the menu item cycles through the styles
-  $('menuStyle').addEventListener('click', () => saveStyle(STYLES[(STYLES.indexOf(visualStyle()) + 1) % STYLES.length]));
+  $('menuResume').hidden = !!window.__AI_BROWSER__;
+  $('menuResume').addEventListener('click', () => showTab('resume'));
+  for (const id of ['menuCopy', 'btnCopyMemory']) {   // application only, like the copy itself
+    $(id).hidden = !!window.__AI_BROWSER__;
+    $(id).addEventListener('click', openCopy);
+  }
   $('styleSelect').addEventListener('change', () => saveStyle($('styleSelect').value));
   $('ctxLimitSelect').addEventListener('change', () => saveCtxLimit($('ctxLimitSelect').value));
   $('healthLine').addEventListener('click', () => showTab('health'));
@@ -1340,6 +1516,8 @@ async function start() {
   $('recapClose').addEventListener('click', hideRecap);
   $('langSelect').addEventListener('change', () => setLang($('langSelect').value));
   $('themeSelect').addEventListener('change', () => setTheme($('themeSelect').value));
+  $('namesSelect').addEventListener('change', () => setMapNames($('namesSelect').value));
+  $('reducedBox').addEventListener('change', () => setReducedEffects($('reducedBox').checked));
   $('search').addEventListener('input', onSearchInput);
   $('labelsAll').addEventListener('change', (e) => engine?.setLabels(e.target.checked ? 'all' : 'event'));
   $('btnRecenter').addEventListener('click', recenterView);
@@ -1365,7 +1543,7 @@ async function start() {
     feed: $('feed'), today: $('today'), memTiles: $('memTiles'), latest: $('latest'),
     codeTiles: $('codeTiles'), langs: $('langs'), scanFoot: $('scanFoot'), rootLine: $('rootLine'),
   }, { t, lang, onOpenMemory: selectAndFly, whoOf });
-  sessionBar = createSessionBar($('sessionChips'), { t: (k, v) => t(k, v), onPick: () => setBoard(true) });   // t changes with the language
+  sessionBar = createSessionBar($('sessionChips'), { t: (k, v) => t(k, v), onPick: (id) => { if (chipTarget(stage) === 'agent') coordView?.selectAgent(agentOf(id)); else setStage('faces'); } });   // t changes with the language
   applyLook();
   setInterval(() => setMood(null), 1000);   // back to "Resting" after a quiet moment
   $('rootForm').addEventListener('submit', (e) => { e.preventDefault(); addRoot(); });
@@ -1374,36 +1552,81 @@ async function start() {
   $('btnEmptyAdd').addEventListener('click', () => { showTab('settings'); if (!sideOpen()) setSide(true); $('rootInput').focus(); });
   $('btnShowAll').addEventListener('click', () => { state.hiddenTypes.clear(); state.hiddenProjects.clear(); onFiltersChanged(); });
   facesView = createFacesView($('paneFaces'), {
-    setFace: (folder, face) => invoke('set_face', { folder, face }).catch((e) => toast(`Cannot set the face: ${e?.message ?? e}`, true)),
-    clearFace: (folder) => invoke('set_face', { folder, face: null }).catch((e) => toast(`Cannot reset the face: ${e?.message ?? e}`, true)),
-    setDefaultFace: (face) => invoke('set_default_face', { face }).catch((e) => toast(`Cannot set the default face: ${e?.message ?? e}`, true)),
+    setFace: (folder, face) => invoke('set_face', { folder, face }).catch((e) => toast(t('msg.face', { x: why(e) }), true)),
+    clearFace: (folder) => invoke('set_face', { folder, face: null }).catch((e) => toast(t('msg.faceReset', { x: why(e) }), true)),
+    setDefaultFace: (face) => invoke('set_default_face', { face }).catch((e) => toast(t('msg.faceDefault', { x: why(e) }), true)),
+  });
+  coordView = createCoordinationView($('coordBoard'), {
+    api: createCoordinationApi(invoke), t: (k, v) => t(k, v), toast,
+    faceKey: (a) => (a.id === 'codex' ? 'robot' : a.id === 'claude' ? 'blob' : 'minimal'),
+  });
+  flatMap = createFlatMap($('flatBoard'), {
+    t: (k, v) => t(k, v), lang: () => lang, nameOf: nodeLabel, store,
+    pick: (id) => { select(id); if (id) showTab('card'); },
   });
   facesBoard = createFacesBoard($('facesBoard'), {
-    moveTile: (folder, pos) => invoke('set_face_tile', { folder, pos }).catch((e) => toast(`Cannot save the face position: ${e?.message ?? e}`, true)),
-    clearTiles: () => invoke('clear_face_tiles').catch((e) => toast(`Cannot arrange the faces: ${e?.message ?? e}`, true)),
+    moveTile: (folder, pos) => invoke('set_face_tile', { folder, pos }).catch((e) => toast(t('msg.facePos', { x: why(e) }), true)),
+    clearTiles: () => invoke('clear_face_tiles').catch((e) => toast(t('msg.faceArrange', { x: why(e) }), true)),
     pick: (id) => sessionCard.show(id),
+    t: (k, v) => t(k, v),
   });
-  sessionCard = createCard(document.body, { openFolder: (id) => invoke('open_session_folder', { id }), copy: copyText });
+  const handover = createHandover(document.body, {
+    load: (id) => invoke('get_handover', { id }), copy: copyText, namesHidden: () => mapNames() !== 'all',
+  }, { t: () => t });
+  myRules = createMyRules($('myRules'), { invoke, t: (k, v) => t(k, v), lang: () => lang, copy: copyText, why });
+  myRules.load();
+  sessionCard = createCard(document.body, {
+    handOver: (s) => handover.open({ ...s, name: displayNames(liveSessions).get(s.id) }),
+    rulesLine: (s, note) => myRules.cardLine(s, note),
+    openFolder: (id) => invoke('open_session_folder', { id }), copy: copyText,
+    goTo: window.__AI_BROWSER__ ? null : (id) => invoke('open_session', { id }),   // application only
+    seen: (id, upto) => invoke('seen_danger', { id, upto }),
+    tools: () => appSettings?.tools, runTool: (toolId, folder) => invoke('run_tool', { toolId, scope: 'project', session: null, folder }),
+    undo: window.__AI_BROWSER__ ? null : (id) => { sessionCard.hide(); undoPanel.ask(id); showTab('undo'); },
+  }, { t: () => t });
   setInterval(() => { if (liveSessions.some((s) => s.state === 'wait') || sessionCard.isOpen) refreshControl(); }, 1000);   // wait timers
-  $('notifyWaitBox').addEventListener('change', async () => {
-    const on = $('notifyWaitBox').checked;
+  const notifySwitch = (box, save) => box.addEventListener('change', async () => {
+    const on = box.checked;
     if (on && (await ensureNotifyPermission()) !== 'granted') {
-      $('notifyWaitBox').checked = false;
-      toast('Notifications are blocked for this window', true);
+      box.checked = false;
+      toast(t('set.notifyBlocked'), true);
       return;
     }
-    try { appSettings = { ...appSettings, ...(await invoke('set_notify_on_wait', { on })) }; }
-    catch (e) { $('notifyWaitBox').checked = !on; toast(`Cannot save the notification setting: ${e?.message ?? e}`, true); }
+    try { appSettings = { ...appSettings, ...(await save(on)) }; }
+    catch (e) { box.checked = !on; toast(t('set.notifyFailed', { e: why(e) }), true); }
   });
+  notifySwitch($('notifyWaitBox'), (on) => invoke('set_notify_on_wait', { on }));
+  notifySwitch($('notifyCtxBox'), (on) => invoke('set_notify_on_context', { on }));
+  wireDangerSettings(document, { invoke, saved: (s) => { appSettings = { ...appSettings, ...s }; }, failed: (e) => toast(t('set.dangerFailed', { e: why(e) }), true) });
   toolsPanel = createToolsPanel($('tools'), {
     invoke, t: (k, v) => t(k, v), toast,
-    openFinding: (path, line) => invoke('open_finding', { path, line }).catch((e) => toast(`Cannot open the file: ${e?.message ?? e}`, true)),
+    openFinding: (path, line) => invoke('open_finding', { path, line }).catch((e) => toast(t('msg.file', { x: why(e) }), true)),
     sessions: () => { const names = displayNames(liveSessions); return liveSessions.map((s) => ({ id: s.id, name: withAgent(s.id, names.get(s.id) || rawId(s.id).slice(-8)) })); },
     folders: () => (appSettings?.codeRoots ?? []).map((p) => ({ path: p, name: String(p).split(/[\\/]/).filter(Boolean).pop() || p })),
   });
-  healthPanel = createHealthPanel($('health'), { onOpen: selectAndFly, toast, setBadge: setHealthBadge });
-  rulesPanel = createRulesPanel($('rules'), { openFile: openInEditor, toast });
+  if (!window.__AI_BROWSER__) projectsPanel = createProjectsPanel($('projects'), { invoke, t: (k, v) => t(k, v), lang: () => lang });
+  if (!window.__AI_BROWSER__) undoPanel = createUndoPanel($('undo'), { invoke, t: (k, v) => t(k, v), lang: () => lang, why, confirm: confirmDialog });
+  if (!window.__AI_BROWSER__) {
+    resumePanel = createResumePanel($('resume'), {
+      invoke, t: (k, v) => t(k, v), lang: () => lang, names: mapNames, copy: copyText, why, store, lineHost: $('mapSection'),
+      open: () => showTab('resume'),
+    });
+  }
+  if (window.__AI_BROWSER__) { $('copyTitle').hidden = true; $('memoryCopy').hidden = true; }   // application only
+  else memoryCopy = createMemoryCopy($('memoryCopy'), { invoke, t: (k, v) => t(k, v), lang: () => lang, why, copy: copyText, toast });
+  weightPanel = createWeightPanel($('weight'), { t, lang });
+  healthPanel = createHealthPanel($('health'), { onOpen: selectAndFly, t: (k, v) => t(k, v), toast, setBadge: setHealthBadge, agents: connectedAgents });
+  rulesPanel = createRulesPanel($('rules'), { openFile: openInEditor, t: (k, v) => t(k, v) });
+  memorySort = createMemorySort($('memorySort'), {
+    t: (k, v) => t(k, v), lang: () => lang, names: mapNames, agents: connectedAgents, store, copy: copyText, toast, onOpen: selectAndFly,
+    data: () => state.graph && { nodes: state.graph.nodes.filter((n) => isVisible(n)), projects: state.graph.projects, health: healthNow },
+  });
   $('recallToggle').addEventListener('click', toggleRecall);
+  for (const box of document.querySelectorAll('details.mc-fold')) {   // folded until opened once, then as left
+    const key = `memcore.fold.${box.id}.v1`;
+    box.open = store.get(key) === '1';
+    box.addEventListener('toggle', () => store.set(key, box.open ? '1' : '0'));
+  }
   renderEmptyCard();
 
   await listen('mem://settings', async () => {
@@ -1411,6 +1634,9 @@ async function start() {
     mascot = await invoke('get_mascot').catch(() => null);
     ov?.setMascot(mascot); engine?.setMascot(mascot);
   });
+  await listen('mem://coordination', (rev) => coordView?.poke(rev));
+  await listen('mem://coordination-news', (list) => notifyCoordination(list, { t }));
+  await listen('mem://projects', () => projectsPanel?.poke());
   await listen('mem://faces', (f) => onFaces(f?.sessions ?? []));
   await listen('mem://graph', applyGraph);
   await listen('mem://health', onHealth);
@@ -1418,7 +1644,7 @@ async function start() {
   await listen('mem://tool-progress', (p) => toolsPanel?.setProgress(p?.runs));
   await listen('mem://event', onEvent);
   await listen('mem://code', onCode);
-  await listen('mem://context', (c) => { if (c?.session) faceCtx.set(c.session, c); ov?.contextReading(c); refreshControl(); });
+  await listen('mem://context', (c) => { if (c?.session) { faceCtx.set(c.session, c); notifyContext(ctxSeen, c, liveSessions, appSettings, { t }); } ov?.contextReading(c); refreshControl(); });
   await listen('mem://scan', (e) => { if (e?.payload) column?.setScan(e.payload); });
   await listen('mem://tree', onTree);
   await listen('mem://tree-diff', onTreeDiff);
@@ -1432,13 +1658,15 @@ async function start() {
   await loadAppSettings();
   onFaces(faces0);
   mascot = await invoke('get_mascot').catch(() => null);   // an unreadable mascot: nothing drawn
-  mountOverview();
+  if (store.get(STAGE_KEY) === 'flat') setStage('flat');
+  else try { mountOverview(); } catch (e) { noGraphics(e); }
   queue.release(playItem);
   if (window.mockTauri) window.mockTauri.app = { state, get ov() { return ov; }, get engine() { return engine; }, openProject, selectAndFly, showTab };   // dev pages only
-  invoke('get_health').then(onHealth).catch((e) => toast(`Health unavailable: ${e}`, true));
+  invoke('get_health').then(onHealth).catch((e) => toast(t('msg.health', { x: why(e) }), true));
   onTools(await invoke('get_tools').catch(() => null));
   setBrain(await invoke('brain_online'));   // mem://brain is only emitted on change
+  invoke('app_version').then((v) => { $('appVersion').textContent = v; $('appVersion').hidden = !v; }).catch(() => {});   // no version: nothing shown
   await refreshHooks();
 }
 
-start().catch((e) => toast(`Incomplete startup: ${e?.message ?? e}`, true));
+start().catch((e) => toast(t('msg.startup', { x: why(e) }), true));

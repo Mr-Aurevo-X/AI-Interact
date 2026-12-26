@@ -2,6 +2,7 @@
 // feed, files written today, memory figures, code scan figures). Replaces the floating HUD panels.
 // Pure wording comes from activity.js and the i18n table; all text goes through textContent.
 import { codeAction, memoryAction, sentence, createDayLog, ICON } from './activity.js';
+import { badgeColor } from './session-key.js';
 
 const FEED_MAX = 60;
 const TODAY_SHOWN = 12;
@@ -67,6 +68,7 @@ export function createColumn(els, { t, lang = 'en', storage = window.localStorag
     if (it.who) {
       const who = h('small', 'mc-ev-who');
       const dot = h('i', `agent-dot is-${it.who.agent}`);
+      if (dot.style) dot.style.color = badgeColor(it.who.agent);
       dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', it.who.label);
       who.append(dot, it.who.name);
       li.append(who);

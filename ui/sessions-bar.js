@@ -3,6 +3,7 @@
 // Faces live only while the bar is shown (show(false): disposed, nothing animates). All text via textContent.
 import { mountFace } from './faces/catalog.js';
 import { cornerModel } from './faces/corner.js';
+import { detailText } from './faces/control.js';
 import { displayNames, paintAgent, withAgent } from './faces/agent.js';
 
 /**
@@ -60,7 +61,7 @@ export function createSessionBar(box, { t, onPick = () => {} }) {
       m.chip.classList.toggle('is-urgent', e.urgent);
       m.name.textContent = e.name;
       m.state.textContent = word;
-      m.chip.title = [withAgent(e.id, e.name), word, e.detail].filter(Boolean).join(' · ');
+      m.chip.title = [withAgent(e.id, e.name), word, detailText(e.detail, t)].filter(Boolean).join(' · ');
       m.handle.set(e.state, e.subagents);
       if (box.children[i] !== m.chip) box.insertBefore(m.chip, box.children[i] ?? null);
     });

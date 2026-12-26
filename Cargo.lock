@@ -19,12 +19,14 @@ dependencies = [
 
 [[package]]
 name = "ai-interact"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "memcore-core",
+ "memcore-hook",
  "notify",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -33,6 +35,10 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "tiny_http",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1986,7 +1992,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memcore-core"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
  "regex",
  "serde",
@@ -1997,9 +2003,12 @@ dependencies = [
 
 [[package]]
 name = "memcore-hook"
-version = "1.1.0"
+version = "2.0.0"
 dependencies = [
+ "getrandom 0.4.4",
  "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

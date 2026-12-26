@@ -74,6 +74,26 @@ fn stop_ends_a_long_process_quickly() {
     assert!(t0.elapsed() < std::time::Duration::from_secs(8), "{:?}", t0.elapsed());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_program_left_behind_does_not_hold_the_run() {
+    // `ping` keeps the output of PowerShell open long after PowerShell is over.
+    let r = run_tool(&ps("Write-Output kept; Start-Process -NoNewWindow ping -ArgumentList '-n','40','127.0.0.1'", 120), Scope::Project, Path::new("."), &[], 1);
+    assert!(r.duration_ms < 25_000, "{}", r.duration_ms);
+    assert!(r.raw.contains("kept"), "what was written is not lost: {}", r.raw);
+    assert_eq!((r.exit_code, r.timed_out, r.error), (Some(0), false, None));
+}
+
+#[cfg(windows)]
+#[test]
+fn accents_of_an_error_survive() {
+    // PowerShell 5.1 writes to a pipe in the code page of the console, not in UTF-8.
+    let r = run_tool(&ps("[Console]::Error.WriteLine('acc' + [char]0xE8 + 's refus' + [char]0xE9)", 60), Scope::Project, Path::new("."), &[], 1);
+    assert!(r.raw.contains("acc\u{e8}s refus\u{e9}"), "{}", r.raw);
+    let utf8 = run_tool(&ps("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Error.WriteLine('acc' + [char]0xE8 + 's')", 60), Scope::Project, Path::new("."), &[], 1);
+    assert!(utf8.raw.contains("acc\u{e8}s"), "{}", utf8.raw);
+}
+
 #[test]
 fn stop_set_before_the_run_starts_nothing() {
     use memcore_core::toolrun::run_tool_with;
